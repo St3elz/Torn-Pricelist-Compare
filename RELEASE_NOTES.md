@@ -9,6 +9,7 @@ First public release of **Torn Pricelist Compare**, a userscript for desktop and
 - Bases the percentage on market value, bazaar average or lowest bazaar price
 - Remembers favourite pricelists, favourite items, loaded lists and recent searches
 - Filters by name, category, buy %, minimum value and who pays more
+- Shows version, author and changelog on an info page
 
 ### Install
 

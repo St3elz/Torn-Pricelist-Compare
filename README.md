@@ -90,6 +90,12 @@ Choose where market values come from and add an optional API key.
 
 Without a key, the script only knows the categories of the museum set flowers and plushies.
 
+### Info page
+
+The **i** button at the top right shows the installed version, the author and a short changelog. Tap it again to go back.
+
+![Info page with version, author and changelog](images/06-info.png)
+
 ### On mobile
 
 On small screens the filters are tucked behind the **Filter** button.
@@ -132,4 +138,4 @@ Loyalty bonuses that some traders offer on TornW3B are not included in the price
 
 Pricelists and bazaar prices are provided by [TornW3B](https://weav3r.dev) by Weav3r. This is an unofficial fan project and is not affiliated with Torn or TornW3B. The screenshots use made-up traders and buy prices.
 
-Released under the MIT License.
+Created by **St3elz**. Released under the MIT License.

@@ -1,8 +1,9 @@
 // ==UserScript==
 // @name         Torn Pricelist Compare
 // @namespace    torn-pricelist-compare
-// @version      1.1.2
+// @version      1.2.0
 // @description  Compares public TornW3B pricelists with Torn market values (buy price in %) and with your own pricelist. Desktop and Torn PDA.
+// @author       St3elz
 // @license      MIT
 // @match        https://www.torn.com/*
 // @grant        GM_getValue
@@ -34,6 +35,17 @@
   if (document.getElementById('tplv-host')) return;
 
   // ---------------------------------------------------------------- Constants
+
+  var NAME = 'Torn Pricelist Compare';
+  var VERSION = '1.2.0';       // keep in sync with @version
+  var AUTHOR = 'St3elz';
+  var CHANGELOG = [
+    ['1.2.0', ['Info page with version, author and changelog']],
+    ['1.1.2', ['Internal cleanup']],
+    ['1.1.1', ['Fixed hard-to-read text in the settings table']],
+    ['1.1.0', ['Market values from TornW3B, no API key required', 'Percentages based on market value, bazaar average or lowest bazaar price', 'Torn API remains available as an alternative source']],
+    ['1.0.0', ['First version: pricelist comparison, own list, filters, favourites and history']]
+  ];
 
   var MIN = 60000;
   var MARKET_TTL = 60 * MIN;   // refresh market values on load when older
@@ -84,6 +96,7 @@
   var S = {
     open: false,
     tab: 'list',
+    back: 'list',                                // tab to return to from the info page
     busy: false,
     msg: null,                                   // {type, text}
     compare: store.get('compare', false),
@@ -547,6 +560,9 @@
     '.icon{width:40px;height:40px;border:0;background:none;font-size:20px;color:var(--mute);border-radius:6px;padding:0;flex:none}',
     '.icon:hover{color:var(--text);background:#fff1}',
     '.icon.on{color:var(--warn)}',
+    '.info span{display:inline-block;width:20px;height:20px;border:2px solid currentColor;border-radius:50%;font:700 13px/16px Arial,sans-serif;vertical-align:middle}',
+    '.info.act{color:var(--acc)}',
+    '.log{display:flex;gap:14px;padding:8px 0;border-bottom:1px solid #2c3033}.log b{flex:0 0 44px}.log ul{margin:0;padding-left:18px}',
     '.tabs{display:flex;padding:0 8px;border-bottom:1px solid var(--line);overflow-x:auto}',
     '.tabs button{border:0;background:none;padding:10px;color:var(--mute);border-bottom:2px solid transparent;white-space:nowrap}',
     '.tabs button[aria-selected=true]{color:var(--text);border-color:var(--acc)}',
@@ -645,11 +661,11 @@
     var typed = $('#lid') ? $('#lid').value : '';
     panel.dataset.tab = S.tab;
     panel.innerHTML =
-      '<div class="head"><h1>Pricelist Compare</h1><button class="icon" data-a="close" aria-label="Close">✕</button></div>' +
+      '<div class="head"><h1>Pricelist Compare</h1><button class="icon info' + (S.tab === 'info' ? ' act' : '') + '" data-a="info" aria-expanded="' + (S.tab === 'info') + '" aria-label="Info" title="Info"><span>i</span></button><button class="icon" data-a="close" aria-label="Close">✕</button></div>' +
       '<div class="tabs" role="tablist">' + TABS.map(function (t) {
         return '<button role="tab" data-a="tab" data-v="' + t[0] + '" aria-selected="' + (S.tab === t[0]) + '">' + t[1] + '</button>';
       }).join('') + '</div><div class="body">' +
-      { list: viewList, saved: viewSaved, own: viewOwn, settings: viewSettings }[S.tab]() + '</div>';
+      { list: viewList, saved: viewSaved, own: viewOwn, settings: viewSettings, info: viewInfo }[S.tab]() + '</div>';
     if ($('#lid') && typed && sameTab) $('#lid').value = typed;
     if (S.tab === 'list') renderRows();
     $('.body').scrollTop = scroll;
@@ -813,11 +829,25 @@
       '<h3>Requests</h3><p>The script only requests data when you trigger it yourself. It performs no in-game actions and does not scrape Torn pages.</p>';
   }
 
+  function viewInfo() {
+    return '<h3>' + NAME + '</h3><table class="tos about"><tr><th scope="row">Version</th><td>' + VERSION + '</td></tr>' +
+      '<tr><th scope="row">Author</th><td>' + AUTHOR + '</td></tr><tr><th scope="row">License</th><td>MIT</td></tr>' +
+      '<tr><th scope="row">Price data</th><td><a href="https://weav3r.dev" target="_blank" rel="noopener">TornW3B</a> by Weav3r</td></tr></table>' +
+      '<h3>Changelog</h3>' + CHANGELOG.map(function (c) {
+        return '<div class="log"><b>' + c[0] + '</b><ul>' + c[1].map(function (t) { return '<li>' + t + '</li>'; }).join('') + '</ul></div>';
+      }).join('') + '<p class="sub" style="margin-top:16px">Unofficial fan project, not affiliated with Torn or TornW3B.</p>';
+  }
+
   // ------------------------------------------------------------------ Events
 
   var ACTIONS = {
     close: function () { S.open = false; render(); fab.focus(); },
     tab: function (v) { S.tab = v; S.msg = null; render(); },
+    info: function () {
+      if (S.tab === 'info') S.tab = S.back;
+      else { S.back = S.tab; S.tab = 'info'; }
+      render();
+    },
     open: function (v) { openList(Number(v), false); },
     refresh: function () { openList(S.current, true); },
     filters: function () { S.showFilters = !S.showFilters; render(); },
