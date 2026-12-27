@@ -1,10 +1,13 @@
 // ==UserScript==
 // @name         Torn Pricelist Compare
 // @namespace    torn-pricelist-compare
-// @version      1.2.0
+// @version      1.2.1
 // @description  Compares public TornW3B pricelists with Torn market values (buy price in %) and with your own pricelist. Desktop and Torn PDA.
 // @author       St3elz
 // @license      MIT
+// @homepageURL  https://github.com/st3elz/Torn-Pricelist-Compare
+// @updateURL    https://raw.githubusercontent.com/st3elz/Torn-Pricelist-Compare/main/torn-pricelist-compare.user.js
+// @downloadURL  https://raw.githubusercontent.com/st3elz/Torn-Pricelist-Compare/main/torn-pricelist-compare.user.js
 // @match        https://www.torn.com/*
 // @grant        GM_getValue
 // @grant        GM_setValue
@@ -37,9 +40,10 @@
   // ---------------------------------------------------------------- Constants
 
   var NAME = 'Torn Pricelist Compare';
-  var VERSION = '1.2.0';       // keep in sync with @version
+  var VERSION = '1.2.1';       // keep in sync with @version
   var AUTHOR = 'St3elz';
   var CHANGELOG = [
+    ['1.2.1', ['Automatic updates from GitHub']],
     ['1.2.0', ['Info page with version, author and changelog']],
     ['1.1.2', ['Internal cleanup']],
     ['1.1.1', ['Fixed hard-to-read text in the settings table']],

@@ -16,7 +16,7 @@ A userscript for [Torn](https://www.torn.com) traders. Load any public [TornW3B]
 ### Desktop
 
 1. Install [Tampermonkey](https://www.tampermonkey.net/) or [Violentmonkey](https://violentmonkey.github.io/).
-2. Open the [install link]({{INSTALL_URL}}) and confirm.
+2. Open the [install link](https://raw.githubusercontent.com/st3elz/Torn-Pricelist-Compare/main/torn-pricelist-compare.user.js) and confirm.
 3. Reload Torn. A round **%** button appears at the edge of the page.
 
 In Chrome and other Chromium browsers, Tampermonkey may ask you to turn on "Allow User Scripts" in the extension's details before scripts can run.
@@ -26,11 +26,17 @@ In Chrome and other Chromium browsers, Tampermonkey may ask you to turn on "Allo
 1. Go to **Settings > Advanced Browser Settings > Manage Scripts**.
 2. Tap **+** and paste this address:
    ```
-   {{INSTALL_URL}}
+   https://raw.githubusercontent.com/st3elz/Torn-Pricelist-Compare/main/torn-pricelist-compare.user.js
    ```
 3. Open or reload a Torn page and tap the **%** button.
 
 Torn PDA supplies its own API key to the script, so there is nothing else to set up.
+
+### Updates
+
+The script manager and Torn PDA check this repository for new versions. In Torn PDA this only works if you added the script by its address, not by pasting the code.
+
+See the [changelog](CHANGELOG.md) for what changed in each version.
 
 ## How to use it
 
