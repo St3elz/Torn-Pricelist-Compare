@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Torn Pricelist Compare
 // @namespace    torn-pricelist-compare
-// @version      1.3.0
+// @version      1.4.2
 // @description  Compares public TornW3B pricelists with Torn market values (buy price in %) and with your own pricelist. Desktop and Torn PDA.
 // @author       St3elz
 // @license      MIT
@@ -40,9 +40,12 @@
   // ---------------------------------------------------------------- Constants
 
   var NAME = 'Torn Pricelist Compare';
-  var VERSION = '1.3.0';       // keep in sync with @version
+  var VERSION = '1.4.2';       // keep in sync with @version
   var AUTHOR = 'St3elz';
   var CHANGELOG = [
+    ['1.4.2', ['Saved copies are only removed when TornW3B confirms that the pricelist no longer exists']],
+    ['1.4.1', ['Saved copies of pricelists that are no longer public are removed']],
+    ['1.4.0', ['Export and import history and favourite pricelists to use them on other devices']],
     ['1.3.0', [
       'Fixed own prices for blood bags (+ and - were mixed up) and for amounts with decimals',
       'Torn PDA: the app key is only used after you agree',
@@ -114,6 +117,7 @@
     busy: false,
     msg: null,                                   // {type, text}
     compare: store.get('compare', false),
+    transfer: '',                                // open section on the Saved tab: '' | export | import
     resume: false,                               // comparison was switched off for lack of own prices
     current: store.get('current', null),         // player ID of the open list
     filter: Object.assign({}, DEFAULT_FILTER, store.get('filter', {})),
@@ -324,13 +328,24 @@
     return { id: Number(p.id || p.player_id) || null, name: String(p.name || '') };
   }
 
+  // The owner has taken the list offline, as opposed to TornW3B being unavailable
+  function goneError(text) {
+    var e = new Error(text);
+    e.gone = true;
+    return e;
+  }
+  // A 404 alone proves nothing, it can also be a general error page. Only this answer counts.
+  function saysGone(res, data) {
+    return res.status === 404 && !!data && /^\s*pricelist not found for this user\b/i.test(String(data.error));
+  }
+
   async function w3bApi(path, notFound) {
     budget();
     var res = await httpGet('https://weav3r.dev/api/' + path, { Accept: 'application/json' });
-    if (res.status === 404 && notFound) throw new Error(notFound);
     if (res.status === 429) throw new Error('TornW3B is limiting requests right now. Please wait a minute.');
     var data;
     try { data = JSON.parse(res.text); } catch (e) { data = null; }
+    if (notFound && saysGone(res, data)) throw goneError(notFound);
     if (res.status !== 200 || !data) throw new Error('TornW3B is currently unavailable (status ' + res.status + ').');
     return data;
   }
@@ -347,13 +362,31 @@
   }
 
   async function fetchList(id) {
+    try { await fetchListRows(id); }
+    catch (e) {
+      if (e.gone && dropList(id)) e.message += ' The saved copy was removed.';
+      throw e;
+    }
+  }
+
+  // Removes the saved copy of a list that is no longer public. Returns whether there was one.
+  function dropList(id) {
+    syncCaches();
+    if (!S.lists[id]) return false;
+    delete S.lists[id];
+    store.set('lists', S.lists);
+    if (S.current === id) { S.current = null; store.set('current', null); }
+    return true;
+  }
+
+  async function fetchListRows(id) {
     var data = await w3bApi('pricelist/' + id, 'Player ' + id + ' has no public pricelist on TornW3B.');
     if (!Array.isArray(data)) throw new Error('TornW3B returned an unexpected response.');
     // A price of 0 means the item is listed but not being bought.
     var rows = data.map(function (i) {
       return [Number(i.itemId), String(i.name), Number(i.buyPrice), Number(i.bulkThreshold) || 0, Number(i.bulkBuyPrice) || 0];
     }).filter(function (r) { return r[0] && r[2] > 0; });
-    if (!rows.length) throw new Error('The pricelist of player ' + id + ' is empty or not public.');
+    if (!rows.length) throw new Error('TornW3B returned no prices for player ' + id + '.');
     syncCaches();
     S.lists[id] = { t: Date.now(), rows: rows };
     trimLists();
@@ -428,7 +461,7 @@
     await refreshList(S.own.id, force, 'Your own list');
   }
 
-  // Without a connection to TornW3B a saved copy is still useful
+  // While TornW3B is unavailable a saved copy is still useful. Lists taken offline are gone (see fetchList).
   async function refreshList(id, force, what) {
     syncCaches();
     if (!stale(S.lists[id], LIST_TTL, force)) return;
@@ -456,7 +489,7 @@
 
   function openList(id, force) {
     return run(async function () {
-      S.tab = 'list';
+      S.tab = 'list'; S.transfer = '';
       var current = force && !stale(S.lists[id], 0, true) && !stale(values(), 0, true);
       await refreshList(id, force, 'This pricelist');
       if (S.current !== id) S.limit = PAGE;
@@ -494,6 +527,55 @@
     var has = S.favs.some(function (f) { return f.id === id; });
     S.favs = has ? S.favs.filter(function (f) { return f.id !== id; }) : S.favs.concat([{ id: id, name: knownName(id) }]);
     store.set('favs', S.favs);
+  }
+
+  // Transfer to another device: history and favourite pricelists as one line of text.
+  // Encoded so that chat apps do not change quotes or line breaks. Never contains the API key.
+  var CODE_PREFIX = 'TPC1.';
+  function exportCode() {
+    var pack = function (e) { return [e.id, e.name || '', e.t || 0]; };
+    var bytes = new TextEncoder().encode(JSON.stringify({ hist: S.hist.map(pack), favs: S.favs.map(pack) }));
+    return CODE_PREFIX + btoa(Array.from(bytes, function (b) { return String.fromCharCode(b); }).join(''));
+  }
+
+  // Merges with what is already saved. Nothing is removed except history beyond MAX_HISTORY.
+  function importCode(text) {
+    var code = String(text).replace(/\s+/g, ''), data = null;
+    if (!code) throw new Error('Paste the code from your other device first.');
+    if (code.indexOf(CODE_PREFIX) === 0) {
+      try {
+        var raw = atob(code.slice(CODE_PREFIX.length));
+        data = JSON.parse(new TextDecoder().decode(Uint8Array.from(raw, function (c) { return c.charCodeAt(0); })));
+      } catch (e) { data = null; }
+    }
+    if (!data || !Array.isArray(data.hist) || !Array.isArray(data.favs)) {
+      throw new Error('This code is incomplete or was not created by this script. Copy the whole code and try again.');
+    }
+    var unpack = function (rows) {
+      return rows.filter(Array.isArray).map(function (r) {
+        return { id: Number(r[0]), name: String(r[1] || '').slice(0, 40), t: Math.min(Number(r[2]) || 0, Date.now()) };
+      }).filter(function (e) { return Number.isInteger(e.id) && e.id > 0 && e.id < 1e9; });
+    };
+    sync();
+    var merge = function (own, added) {
+      var byId = new Map(own.map(function (e) { return [e.id, Object.assign({}, e)]; }));
+      added.forEach(function (e) {
+        var known = byId.get(e.id);
+        if (!known) { byId.set(e.id, e); return; }
+        known.name = known.name || e.name;
+        known.t = Math.max(known.t || 0, e.t);
+      });
+      return Array.from(byId.values());
+    };
+    var hadHist = S.hist.map(function (e) { return e.id; }), hadFavs = S.favs.length;
+    S.hist = merge(S.hist, unpack(data.hist)).sort(function (a, b) { return b.t - a.t; }).slice(0, MAX_HISTORY);
+    S.favs = merge(S.favs, unpack(data.favs)).map(function (e) { return { id: e.id, name: e.name }; });
+    store.set('hist', S.hist);
+    store.set('favs', S.favs);
+    return {
+      hist: S.hist.filter(function (e) { return hadHist.indexOf(e.id) < 0; }).length,
+      favs: S.favs.length - hadFavs
+    };
   }
 
   function rememberTerm(term) {
@@ -707,6 +789,7 @@
     '.nm small{display:block;color:var(--mute);font-size:12px}',
     '.good{color:var(--good)}.bad{color:var(--bad)}',
     '.p{font-weight:700}',
+    '#xcode,#icode{min-height:96px;font-size:14px;overflow-wrap:anywhere}',
     '.empty{padding:28px 0;color:var(--mute);text-align:center}',
     '.more{width:100%;margin-top:12px}',
     '.ent{display:flex;align-items:center;gap:4px;border-bottom:1px solid #2c3033}',
@@ -784,7 +867,7 @@
     var sameTab = panel.dataset.tab === S.tab;
     var scroll = oldBody && sameTab ? oldBody.scrollTop : 0;
     var typed = {};
-    ['lid', 'oid', 'key'].forEach(function (id) { if (sameTab && $('#' + id)) typed[id] = $('#' + id).value; });
+    ['lid', 'oid', 'key', 'icode'].forEach(function (id) { if (sameTab && $('#' + id)) typed[id] = $('#' + id).value; });
     panel.dataset.tab = S.tab;
     panel.innerHTML =
       '<div class="head"><h1>Pricelist Compare</h1><button class="icon info' + (S.tab === 'info' ? ' act' : '') + '" data-a="info" aria-expanded="' + (S.tab === 'info') + '" aria-label="Info" title="Info"><span>i</span></button><button class="icon" data-a="close" aria-label="Close">✕</button></div>' +
@@ -924,11 +1007,29 @@
   }
 
   function viewSaved() {
-    return msgHtml() + '<h3>Favourites</h3>' +
+    return (S.transfer ? '' : msgHtml()) + '<h3>Favourites</h3>' +
       (S.favs.length ? S.favs.map(function (e) { return entry(e, ''); }).join('') : '<p class="sub">Tap the star on a pricelist to keep it here.</p>') +
       '<h3>History</h3>' +
       (S.hist.length ? S.hist.map(function (e) { return entry(e, 'delHist'); }).join('') + '<button class="btn more" data-a="clearHist">Clear history</button>'
-        : '<p class="sub">Pricelists you load appear here automatically.</p>');
+        : '<p class="sub">Pricelists you load appear here automatically.</p>') + viewTransfer();
+  }
+
+  function viewTransfer() {
+    var empty = !S.hist.length && !S.favs.length;
+    var toggle = function (v, text, off) {
+      return '<button class="btn" data-a="transfer" data-v="' + v + '" aria-expanded="' + (S.transfer === v) + '"' + (off ? ' disabled' : '') + '>' + text + '</button>';
+    };
+    var html = '<h3>Use on another device</h3><p>Copy your history and favourite pricelists as a code and paste it on the other device. The code does not contain your API key.</p>' +
+      '<div class="bar">' + toggle('export', 'Export', empty) + toggle('import', 'Import') + '</div>';
+    if (S.transfer === 'export' && !empty) {
+      html += '<div style="margin-top:10px"><textarea id="xcode" readonly aria-label="Export code" spellcheck="false">' + esc(exportCode()) + '</textarea>' +
+        '<div class="bar" style="margin-top:8px"><button class="btn main" data-a="copyCode">Copy code</button><span class="sub">' + S.hist.length + ' in history, ' + S.favs.length + ' favourites</span></div></div>';
+    }
+    if (S.transfer === 'import') {
+      html += '<div style="margin-top:10px"><textarea id="icode" aria-label="Import code" spellcheck="false" autocapitalize="off" autocomplete="off" placeholder="Paste the code here"></textarea>' +
+        '<div class="bar" style="margin-top:8px"><button class="btn main" data-a="importCode">Import</button><span class="sub">Adds to what is already saved here</span></div></div>';
+    }
+    return html + (S.transfer ? '<div id="tmsg">' + msgHtml() + '</div>' : '');
   }
 
   function viewOwn() {
@@ -987,7 +1088,7 @@
 
   var ACTIONS = {
     close: function () { S.open = false; render(); fab.focus(); },
-    tab: function (v) { S.tab = v; S.msg = null; render(); },
+    tab: function (v) { S.tab = v; S.msg = null; S.transfer = ''; render(); },
     info: function () {
       if (S.tab === 'info') S.tab = S.back;
       else { S.back = S.tab; S.tab = 'info'; }
@@ -1010,6 +1111,33 @@
     },
     delHist: function (v) { sync(); S.hist = S.hist.filter(function (h) { return h.id !== Number(v); }); store.set('hist', S.hist); render(); },
     clearHist: function () { S.hist = []; store.set('hist', []); render(); },
+    transfer: function (v) {
+      sync(); S.msg = null; S.transfer = S.transfer === v ? '' : v; render();
+      if (S.transfer) showTransfer();
+    },
+    copyCode: async function () {
+      var box = $('#xcode'), ok = false;
+      try { await navigator.clipboard.writeText(box.value); ok = true; } catch (e) { /* blocked or missing, e.g. in an app */ }
+      if (!ok) {
+        box.focus(); box.setSelectionRange(0, box.value.length);
+        try { ok = document.execCommand('copy'); } catch (e) { ok = false; }
+      }
+      S.msg = ok ? { type: 'ok', text: 'Code copied. Paste it under Saved > Import on your other device.' }
+        : { type: 'warn', text: 'Copying was blocked. The code is selected, please copy it by hand.' };
+      render(); showTransfer();
+      if (!ok && $('#xcode')) { $('#xcode').focus({ preventScroll: true }); $('#xcode').setSelectionRange(0, $('#xcode').value.length); }
+    },
+    importCode: function () {
+      try {
+        var added = importCode($('#icode').value);
+        $('#icode').value = '';
+        S.msg = {
+          type: 'ok',
+          text: added.hist || added.favs ? 'Import finished. Added to history: ' + added.hist + ', added to favourites: ' + added.favs + '.' : 'Import finished. Everything in this code was already saved here.'
+        };
+      } catch (e) { S.msg = { type: 'err', text: e.message }; }
+      render(); showTransfer();
+    },
     pdaYes: function () { store.set('pdaKey', true); run(function () { return ensureMarket(false); }); },
     pdaNo: function () { store.set('pdaKey', false); render(); },
     unblock: function () { clearKeyBlock(); S.msg = { type: 'ok', text: 'The key will be used again with your next request.' }; render(); },
@@ -1035,6 +1163,8 @@
       });
     }
   };
+
+  function showTransfer() { if ($('#tmsg')) $('#tmsg').scrollIntoView({ block: 'end' }); }
 
   async function setOwnId(id, name) {
     if (!id) throw new Error('The player ID could not be determined.');
