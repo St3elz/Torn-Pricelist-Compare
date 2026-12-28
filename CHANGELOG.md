@@ -2,6 +2,10 @@
 
 All notable changes to Torn Pricelist Compare.
 
+## 1.4.2 (2026-12-28)
+
+- Changed: the saved copy of a pricelist is only removed when TornW3B answers that the pricelist was not found for this user. After other errors, including general 404 pages and empty answers, the copy stays available with a notice about its age
+
 ## 1.4.1 (2026-12-28)
 
 - Changed: when a pricelist is no longer public or is empty, its saved copy is removed instead of being shown with a notice. Saved copies are still shown while TornW3B is unavailable

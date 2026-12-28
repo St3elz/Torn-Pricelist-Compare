@@ -148,7 +148,7 @@ The script was written with [Torn's rules](https://www.torn.com/rules.php) in mi
 | Problem | What to do |
 | --- | --- |
 | "Player … has no public pricelist on TornW3B" | Check the ID. The player needs a public pricelist there. If the list was taken offline, the script also removes its saved copy |
-| "… could not be refreshed, showing the copy loaded …" | TornW3B is unavailable at the moment. The script shows the last saved prices until it is back |
+| "… could not be refreshed, showing the copy loaded …" | TornW3B is unavailable or returned no prices. The script shows the last saved prices until new ones can be loaded |
 | Percentages show "–" | The chosen source has no price for that item. Try **Market value** as the basis |
 | "The API key is invalid" | Save a new key in **Settings**. A rejected key is not sent again |
 | "The key is paused" or "access level … too low" | The script stops using that key. Fix it in Torn, then tap **I fixed it, allow this key again** in **Settings** |

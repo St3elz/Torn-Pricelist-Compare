@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Torn Pricelist Compare
 // @namespace    torn-pricelist-compare
-// @version      1.4.1
+// @version      1.4.2
 // @description  Compares public TornW3B pricelists with Torn market values (buy price in %) and with your own pricelist. Desktop and Torn PDA.
 // @author       St3elz
 // @license      MIT
@@ -40,9 +40,10 @@
   // ---------------------------------------------------------------- Constants
 
   var NAME = 'Torn Pricelist Compare';
-  var VERSION = '1.4.1';       // keep in sync with @version
+  var VERSION = '1.4.2';       // keep in sync with @version
   var AUTHOR = 'St3elz';
   var CHANGELOG = [
+    ['1.4.2', ['Saved copies are only removed when TornW3B confirms that the pricelist no longer exists']],
     ['1.4.1', ['Saved copies of pricelists that are no longer public are removed']],
     ['1.4.0', ['Export and import history and favourite pricelists to use them on other devices']],
     ['1.3.0', [
@@ -333,14 +334,18 @@
     e.gone = true;
     return e;
   }
+  // A 404 alone proves nothing, it can also be a general error page. Only this answer counts.
+  function saysGone(res, data) {
+    return res.status === 404 && !!data && /^\s*pricelist not found for this user\b/i.test(String(data.error));
+  }
 
   async function w3bApi(path, notFound) {
     budget();
     var res = await httpGet('https://weav3r.dev/api/' + path, { Accept: 'application/json' });
-    if (res.status === 404 && notFound) throw goneError(notFound);
     if (res.status === 429) throw new Error('TornW3B is limiting requests right now. Please wait a minute.');
     var data;
     try { data = JSON.parse(res.text); } catch (e) { data = null; }
+    if (notFound && saysGone(res, data)) throw goneError(notFound);
     if (res.status !== 200 || !data) throw new Error('TornW3B is currently unavailable (status ' + res.status + ').');
     return data;
   }
@@ -381,7 +386,7 @@
     var rows = data.map(function (i) {
       return [Number(i.itemId), String(i.name), Number(i.buyPrice), Number(i.bulkThreshold) || 0, Number(i.bulkBuyPrice) || 0];
     }).filter(function (r) { return r[0] && r[2] > 0; });
-    if (!rows.length) throw goneError('The pricelist of player ' + id + ' is empty or not public.');
+    if (!rows.length) throw new Error('TornW3B returned no prices for player ' + id + '.');
     syncCaches();
     S.lists[id] = { t: Date.now(), rows: rows };
     trimLists();
