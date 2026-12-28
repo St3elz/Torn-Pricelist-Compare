@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Torn Pricelist Compare
 // @namespace    torn-pricelist-compare
-// @version      1.2.1
+// @version      1.2.2
 // @description  Compares public TornW3B pricelists with Torn market values (buy price in %) and with your own pricelist. Desktop and Torn PDA.
 // @author       St3elz
 // @license      MIT
@@ -40,9 +40,10 @@
   // ---------------------------------------------------------------- Constants
 
   var NAME = 'Torn Pricelist Compare';
-  var VERSION = '1.2.1';       // keep in sync with @version
+  var VERSION = '1.2.2';       // keep in sync with @version
   var AUTHOR = 'St3elz';
   var CHANGELOG = [
+    ['1.2.2', ['The API key field is no longer a password field, input stays hidden']],
     ['1.2.1', ['Automatic updates from GitHub']],
     ['1.2.0', ['Info page with version, author and changelog']],
     ['1.1.2', ['Internal cleanup']],
@@ -573,9 +574,12 @@
     '.body{flex:1;overflow-y:auto;overscroll-behavior:contain;padding:12px 16px 24px}',
     '.bar{display:flex;gap:8px;flex-wrap:wrap;align-items:center}',
     '.grow{flex:1;min-width:180px}',
-    'input[type=text],input[type=password],select,textarea{background:#141617;border:1px solid var(--line);border-radius:6px;padding:8px 10px;min-height:40px;width:100%;font-size:16px}',
+    'input[type=text],select,textarea{background:#141617;border:1px solid var(--line);border-radius:6px;padding:8px 10px;min-height:40px;width:100%;font-size:16px}',
     'textarea{min-height:200px;resize:vertical;font-family:monospace}',
     '::placeholder{color:#858e94;opacity:1}',
+    // Hidden input without a password field, so browsers do not offer to save the key as a password
+    '.secret{-webkit-text-security:disc}.secret::placeholder{-webkit-text-security:none}',
+    '@supports not (-webkit-text-security:disc){.secret:not(:placeholder-shown){color:transparent!important;caret-color:var(--text);text-shadow:0 0 9px var(--text)}.secret::selection{color:transparent}}',
     '.btn{min-height:40px;padding:0 14px;border-radius:6px;border:1px solid var(--line);background:var(--panel)}',
     '.btn:hover{border-color:#6a7278}',
     '.btn.main{background:#2c5f8d;border-color:#2c5f8d;color:#fff}',
@@ -825,7 +829,7 @@
       '<label class="check"><input type="radio" name="src" data-s="w3b"' + (S.source === 'w3b' ? ' checked' : '') + (S.busy ? ' disabled' : '') + '>TornW3B (no key needed, includes bazaar prices)</label>' +
       '<label class="check"><input type="radio" name="src" data-s="torn"' + (S.source === 'torn' ? ' checked' : '') + (S.busy ? ' disabled' : '') + '>Torn API (key needed)</label></div>' +
       '<h3>Torn API key</h3><p>' + status + '</p>' + msgHtml() +
-      '<form class="bar" data-f="key"><input class="grow" style="width:auto" id="key" type="password" autocomplete="off" maxlength="16" aria-label="API key" placeholder="16-character key">' +
+      '<form class="bar" data-f="key"><input class="grow secret" style="width:auto" id="key" type="text" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" data-lpignore="true" data-1p-ignore data-bwignore maxlength="16" aria-label="API key" placeholder="16-character key">' +
       '<button class="btn main" type="submit">Save</button>' + (own ? '<button class="btn" type="button" data-a="delKey">Delete</button>' : '') + '</form>' +
       '<p class="sub" style="margin-top:10px"><a href="https://www.torn.com/preferences.php#tab=api" target="_blank" rel="noopener">Create a key in Torn</a>. A Public key is enough.</p>' +
       '<h3>How your key is used</h3><table class="tos">' + tos.map(function (r) { return '<tr><th scope="row">' + r[0] + '</th><td>' + r[1] + '</td></tr>'; }).join('') + '</table>' +

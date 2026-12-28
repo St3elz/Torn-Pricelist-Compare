@@ -2,6 +2,10 @@
 
 All notable changes to Torn Pricelist Compare.
 
+## 1.2.2 (2026-12-28)
+
+- Changed the API key field from a password field to a normal text field. The input is still hidden while you type
+
 ## 1.2.1 (2026-12-27)
 
 - Added automatic updates from GitHub
