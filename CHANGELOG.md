@@ -2,6 +2,14 @@
 
 All notable changes to Torn Pricelist Compare.
 
+## 1.4.1 (2026-12-28)
+
+- Changed: when a pricelist is no longer public or is empty, its saved copy is removed instead of being shown with a notice. Saved copies are still shown while TornW3B is unavailable
+
+## 1.4.0 (2026-12-28)
+
+- Added export and import of the history and favourite pricelists, to use the same lists on other devices
+
 ## 1.3.0 (2026-12-28)
 
 ### Fixed

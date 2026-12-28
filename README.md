@@ -8,6 +8,7 @@ A userscript for [Torn](https://www.torn.com) traders. Load any public [TornW3B]
 - **Compare with your own list**, either from TornW3B or typed in by hand
 - **Choose what the percentage is based on**: market value, bazaar average or lowest bazaar price
 - **Favourites and history** for pricelists, plus favourite items and recent searches
+- **Export and import** to use the same history and favourites on another device
 - **Filters** for name, category, buy %, minimum value and who pays more
 - **No API key required.** A Public key adds item categories and player names
 
@@ -98,6 +99,18 @@ TornW3B lists the same value for both museum sets, which can differ from what th
 
 Without a key, the script only knows the categories of the museum set flowers and plushies.
 
+### Use it on another device
+
+The **Saved** tab holds your favourite pricelists and your history. To get the same lists on another device:
+
+1. Open **Saved**, tap **Export** and then **Copy code**.
+2. Send the code to your other device, for example in a message to yourself.
+3. Open **Saved** there, tap **Import**, paste the code and tap **Import** below it.
+
+![Saved tab with the export code](images/07-saved.png)
+
+The import adds to what is already saved, so nothing is entered twice and your favourites are kept. The history holds the 25 most recent pricelists. The code contains only player IDs, names and times, never your API key. Your own prices, favourite items and settings are not included. The devices do not stay in sync, so export again when something changes.
+
 ### Info page
 
 The **i** button at the top right shows the installed version, the author and a short changelog. Tap it again to go back.
@@ -134,7 +147,8 @@ The script was written with [Torn's rules](https://www.torn.com/rules.php) in mi
 
 | Problem | What to do |
 | --- | --- |
-| "Player … has no public pricelist on TornW3B" | Check the ID. The player needs a public pricelist there |
+| "Player … has no public pricelist on TornW3B" | Check the ID. The player needs a public pricelist there. If the list was taken offline, the script also removes its saved copy |
+| "… could not be refreshed, showing the copy loaded …" | TornW3B is unavailable at the moment. The script shows the last saved prices until it is back |
 | Percentages show "–" | The chosen source has no price for that item. Try **Market value** as the basis |
 | "The API key is invalid" | Save a new key in **Settings**. A rejected key is not sent again |
 | "The key is paused" or "access level … too low" | The script stops using that key. Fix it in Torn, then tap **I fixed it, allow this key again** in **Settings** |
