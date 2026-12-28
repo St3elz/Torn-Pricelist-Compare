@@ -2,6 +2,30 @@
 
 All notable changes to Torn Pricelist Compare.
 
+## 1.3.0 (2026-12-28)
+
+### Fixed
+
+- Own prices for blood bags: `+` and `-` types were mixed up
+- Own prices and the minimum value filter: amounts with decimals such as `830.50` were read as up to 100 times too high
+- Keys that are restricted, paused, inactive or blocked are no longer sent again with every click
+- Several open Torn tabs no longer overwrite each other's favourites, history and lists, and now share the request limit
+- Own prices you have typed in but not saved are no longer lost when the view changes
+- Switching to an empty list of your own no longer shows every item as missing. The comparison pauses until your list has prices
+- Data from TornW3B is checked more strictly before it is displayed
+- Clicks on recent searches and stars right after a search no longer miss
+- Typing while a list is loading no longer loses letters
+- Escape closes the window right after opening it
+- Item names with accents are found without them, and `Xbox 360` without a price is no longer read as an Xbox for $360
+
+### Added
+
+- Torn PDA: the script asks before it uses the key from the app
+- Option to value the museum sets as the sum of their items
+- Saved pricelists open with a notice about their age when TornW3B is unavailable
+- Notices for prices that are already up to date, invalid filter values, and categories without a percentage or key
+- MIT license text
+
 ## 1.2.2 (2026-12-28)
 
 - Changed the API key field from a password field to a normal text field. The input is still hidden while you type

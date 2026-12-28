@@ -30,7 +30,7 @@ In Chrome and other Chromium browsers, Tampermonkey may ask you to turn on "Allo
    ```
 3. Open or reload a Torn page and tap the **%** button.
 
-Torn PDA supplies its own API key to the script, so there is nothing else to set up.
+The first time you open the script, it asks whether it may use the API key from Torn PDA. The key adds item categories and player names. You can also continue without it and change your choice under **Settings**.
 
 ### Updates
 
@@ -92,7 +92,9 @@ Choose where market values come from and add an optional API key.
 | --- | --- | --- |
 | API key | Not needed | Public key |
 | Prices | Market value, bazaar average, lowest bazaar | Market value |
-| Flower and Plushie Set | Market price of the set | Sum of the individual items |
+| Flower and Plushie Set | TornW3B's value for the set, or the sum of the items | Sum of the items |
+
+TornW3B lists the same value for both museum sets, which can differ from what the items cost one by one. Tick **Value Flower and Plushie Set as the sum of their items** if you prefer the item prices.
 
 Without a key, the script only knows the categories of the museum set flowers and plushies.
 
@@ -112,7 +114,7 @@ On small screens the filters are tucked behind the **Filter** button.
 
 | | |
 | --- | --- |
-| **Data storage** | Only locally on your device: settings, history, favourites and cached prices |
+| **Data storage** | Only locally on your device: settings, your API key, your own prices, history, recent searches, favourites and cached prices |
 | **Data sharing** | None. TornW3B receives requests for market values and for the player ID of a pricelist, never your key |
 | **Purpose of use** | Fetch item categories and market values, show player names, detect your own player ID |
 | **Key storage and sharing** | Only locally on your device, sent exclusively to api.torn.com |
@@ -135,13 +137,18 @@ The script was written with [Torn's rules](https://www.torn.com/rules.php) in mi
 | "Player … has no public pricelist on TornW3B" | Check the ID. The player needs a public pricelist there |
 | Percentages show "–" | The chosen source has no price for that item. Try **Market value** as the basis |
 | "The API key is invalid" | Save a new key in **Settings**. A rejected key is not sent again |
+| "The key is paused" or "access level … too low" | The script stops using that key. Fix it in Torn, then tap **I fixed it, allow this key again** in **Settings** |
 | Most items show "No category" | Add a Public API key in **Settings**, then tap **Refresh** |
 | The **%** button is missing | Check that the script is enabled and reload the page. It is hidden on attack pages |
 
-Loyalty bonuses that some traders offer on TornW3B are not included in the prices.
+## Limitations
+
+- Bulk prices are shown below the item name but are not used for percentages or the comparison.
+- Loyalty bonuses that some traders offer on TornW3B are not included.
+- Amounts are whole dollars. `830.50` is read as `830`.
 
 ## Credits
 
 Pricelists and bazaar prices are provided by [TornW3B](https://weav3r.dev) by Weav3r. This is an unofficial fan project and is not affiliated with Torn or TornW3B. The screenshots use made-up traders and buy prices.
 
-Created by **St3elz**. Released under the MIT License.
+Created by **St3elz**. Released under the [MIT License](LICENSE).

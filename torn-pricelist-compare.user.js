@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Torn Pricelist Compare
 // @namespace    torn-pricelist-compare
-// @version      1.2.2
+// @version      1.3.0
 // @description  Compares public TornW3B pricelists with Torn market values (buy price in %) and with your own pricelist. Desktop and Torn PDA.
 // @author       St3elz
 // @license      MIT
@@ -40,9 +40,18 @@
   // ---------------------------------------------------------------- Constants
 
   var NAME = 'Torn Pricelist Compare';
-  var VERSION = '1.2.2';       // keep in sync with @version
+  var VERSION = '1.3.0';       // keep in sync with @version
   var AUTHOR = 'St3elz';
   var CHANGELOG = [
+    ['1.3.0', [
+      'Fixed own prices for blood bags (+ and - were mixed up) and for amounts with decimals',
+      'Torn PDA: the app key is only used after you agree',
+      'Rejected, restricted or paused keys are no longer sent again',
+      'Several open Torn tabs no longer overwrite each other',
+      'Unsaved own prices are kept, and saved lists open when TornW3B is down',
+      'Museum sets can be valued as the sum of their items',
+      'Clearer messages and many small fixes'
+    ]],
     ['1.2.2', ['The API key field is no longer a password field, input stays hidden']],
     ['1.2.1', ['Automatic updates from GitHub']],
     ['1.2.0', ['Info page with version, author and changelog']],
@@ -105,11 +114,13 @@
     busy: false,
     msg: null,                                   // {type, text}
     compare: store.get('compare', false),
+    resume: false,                               // comparison was switched off for lack of own prices
     current: store.get('current', null),         // player ID of the open list
     filter: Object.assign({}, DEFAULT_FILTER, store.get('filter', {})),
     limit: PAGE,
     showFilters: false,                          // only relevant on narrow screens
     source: store.get('source', 'w3b'),          // market values from: w3b | torn
+    setSum: store.get('setSum', false),          // value museum sets as the sum of their items
     basis: store.get('basis', 'market'),         // market | avg | low (avg and low: TornW3B only)
     w3b: store.get('w3b', null),                 // {t, rows:[[id,name,market,bazaarAvg,bazaarLow]]}
     market: store.get('market', null),           // Torn items {t, rows:[[id,name,type,value]]}
@@ -121,6 +132,22 @@
     own: store.get('own', { mode: 'w3b', id: null, name: '', text: '' })
   };
   var marketMap = null;
+
+  // Other Torn tabs may have saved something since this one was loaded, so take over the
+  // stored state before changing it. Writing back an old copy would undo their changes.
+  function sync() {
+    ['favs', 'hist', 'itemFavs', 'terms', 'own'].forEach(function (k) { S[k] = store.get(k, S[k]); });
+  }
+  function syncCaches() {
+    ['w3b', 'market'].forEach(function (k) {
+      var saved = store.get(k, null);
+      if (saved && (!S[k] || saved.t > S[k].t)) { S[k] = saved; marketMap = null; }
+    });
+    var lists = store.get('lists', {});
+    Object.keys(lists).forEach(function (id) {
+      if (!S.lists[id] || lists[id].t > S.lists[id].t) S.lists[id] = lists[id];
+    });
+  }
 
   // --------------------------------------------------------------------- Helpers
 
@@ -155,7 +182,12 @@
     var mid = a.length >> 1;
     return a.length % 2 ? a[mid] : (a[mid - 1] + a[mid]) / 2;
   }
-  function norm(s) { return String(s).toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim(); }
+  // Comparable form of a name. Keeps blood types apart (A+ and A-) and ignores accents.
+  function norm(s) {
+    return String(s).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
+      .replace(/\+/g, ' plus ').replace(/\b(ab|a|b|o)[-\u2212]\s*$/, '$1 minus')
+      .replace(/[^a-z0-9]+/g, ' ').trim();
+  }
 
   // Amount from user input: "830,000" "10k" "13.4m"
   function parseAmount(text) {
@@ -163,7 +195,7 @@
     if (!m) return null;
     var num = m[1].replace(/\s/g, '').replace(/,(?=\d{3}(?!\d))/g, ''); // thousands separators
     var mult = m[2] ? { k: 1e3, m: 1e6, b: 1e9 }[m[2].toLowerCase()] : 1;
-    var value = m[2] ? parseFloat(num.replace(',', '.')) : parseInt(num.replace(/[.,]/g, ''), 10);
+    var value = m[2] ? parseFloat(num.replace(',', '.')) : parseInt(num.replace(/[.,]\d{1,2}$/, '').replace(/[.,]/g, ''), 10); // drop cents
     return isFinite(value) ? Math.round(value * mult) : null;
   }
   function parsePercent(text) {
@@ -209,24 +241,25 @@
     });
   }
 
-  var stamps = store.get('stamps', []);
   function budget() {
     var now = Date.now();
-    stamps = stamps.filter(function (t) { return now - t < MIN; });
+    var stamps = store.get('stamps', []).filter(function (t) { return now - t < MIN; });
     if (stamps.length >= MAX_PER_MIN) throw new Error('Too many requests in a short time. Please wait a minute.');
     stamps.push(now);
     store.set('stamps', stamps);
   }
 
   function isPdaKey() { return /^[A-Za-z0-9]{16}$/.test(PDA_KEY); }
-  function getKey() { return store.get('key', '') || (isPdaKey() ? PDA_KEY : ''); }
+  // The key from Torn PDA is only used once the user has agreed (pdaKey: null = not asked yet)
+  function pdaUndecided() { return isPdaKey() && !store.get('key', '') && store.get('pdaKey', null) === null; }
+  function getKey() { return store.get('key', '') || (isPdaKey() && store.get('pdaKey', null) === true ? PDA_KEY : ''); }
 
   var TORN_ERRORS = {
     1: 'No API key has been saved.',
     2: 'The API key is invalid. Please enter it again in Settings.',
-    5: 'The Torn API request limit has been reached. Please wait a minute.',
+    5: 'The Torn API request limit has been reached.',
     6: 'This player ID does not exist.',
-    8: 'Torn has temporarily blocked your IP address from the API. Please try again later.',
+    8: 'Torn has temporarily blocked your IP address from the API.',
     9: 'The Torn API is currently disabled. Please try again later.',
     10: 'The key is blocked because its owner is in federal jail.',
     13: 'The key is temporarily disabled due to inactivity.',
@@ -234,12 +267,29 @@
     18: 'The key is paused. You can reactivate it in your Torn settings.'
   };
 
+  // Errors after which no further request is sent: [minutes, applies to this key only].
+  // 0 minutes = until another key is saved. Repeated requests with bad keys can lead to an IP ban.
+  var BLOCKS = { 2: [0, true], 16: [0, true], 10: [5, true], 13: [5, true], 18: [5, true], 5: [1, false], 8: [5, false] };
+
+  function activeBlock(key) {
+    var b = store.get('block', null);
+    if (!b || (b.key && b.key !== key) || (b.until && Date.now() >= b.until)) return null;
+    return b;
+  }
+  function clearKeyBlock() {
+    var b = store.get('block', null);
+    if (b && b.key) store.set('block', null);
+  }
+  function blockText(b) {
+    var min = b.until ? Math.max(1, Math.ceil((b.until - Date.now()) / MIN)) : 0;
+    return TORN_ERRORS[b.code] + (min ? ' You can try again in ' + min + (min === 1 ? ' minute.' : ' minutes.') : '');
+  }
+
   async function tornApi(path) {
     var key = getKey();
-    if (!key) throw new Error(TORN_ERRORS[1]);
-    // Never resend a rejected key, repeated use can lead to an IP ban.
-    if (store.get('badKey', '') === key) throw new Error(TORN_ERRORS[2]);
-    if (Date.now() < store.get('pauseUntil', 0)) throw new Error(TORN_ERRORS[5]);
+    if (!key) throw new Error(isPdaKey() ? 'Allow the key from Torn PDA under Settings first, or enter your own.' : TORN_ERRORS[1]);
+    var blocked = activeBlock(key);
+    if (blocked) throw new Error(blockText(blocked));
     budget();
     var res = await httpGet('https://api.torn.com/v2/' + path + (path.indexOf('?') < 0 ? '?' : '&') + 'comment=PriceComp',
       { Authorization: 'ApiKey ' + key, Accept: 'application/json' });
@@ -247,8 +297,11 @@
     try { data = JSON.parse(res.text); } catch (e) { throw new Error('The Torn API returned an unreadable response (status ' + res.status + ').'); }
     if (data && data.error) {
       var code = data.error.code;
-      if (code === 2) store.set('badKey', key);
-      if (code === 5 || code === 8) store.set('pauseUntil', Date.now() + (code === 8 ? 5 : 1) * MIN);
+      if (BLOCKS[code]) {
+        var b = { code: code, until: BLOCKS[code][0] ? Date.now() + BLOCKS[code][0] * MIN : 0, key: BLOCKS[code][1] ? key : '' };
+        store.set('block', b);
+        throw new Error(blockText(b));
+      }
       throw new Error(TORN_ERRORS[code] || 'Torn API error ' + code + ': ' + data.error.error);
     }
     return data;
@@ -257,7 +310,7 @@
   async function fetchMarket() {
     var data = await tornApi('torn/items');
     var rows = (Array.isArray(data.items) ? data.items : []).map(function (i) {
-      return [i.id, i.name, i.type || 'Other', (i.value && i.value.market_price) || 0];
+      return [Number(i.id), String(i.name), String(i.type || 'Other'), Number(i.value && i.value.market_price) || 0];
     });
     if (!rows.length) throw new Error('The Torn API returned no items.');
     S.market = { t: Date.now(), rows: rows };
@@ -268,7 +321,7 @@
   async function fetchPlayer(id) {
     var data = await tornApi('user' + (id ? '/' + id : '') + '?selections=basic');
     var p = data.profile || data.basic || data;
-    return { id: p.id || p.player_id, name: p.name || '' };
+    return { id: Number(p.id || p.player_id) || null, name: String(p.name || '') };
   }
 
   async function w3bApi(path, notFound) {
@@ -285,7 +338,7 @@
   async function fetchW3bMarket() {
     var data = await w3bApi('marketplace');
     var rows = (Array.isArray(data.items) ? data.items : []).map(function (i) {
-      return [i.item_id, i.item_name, i.market_price || 0, i.bazaar_average || 0, i.lowest_price || 0];
+      return [Number(i.item_id), String(i.item_name), Number(i.market_price) || 0, Number(i.bazaar_average) || 0, Number(i.lowest_price) || 0];
     });
     if (!rows.length) throw new Error('TornW3B returned no market values.');
     S.w3b = { t: Date.now(), rows: rows };
@@ -297,10 +350,11 @@
     var data = await w3bApi('pricelist/' + id, 'Player ' + id + ' has no public pricelist on TornW3B.');
     if (!Array.isArray(data)) throw new Error('TornW3B returned an unexpected response.');
     // A price of 0 means the item is listed but not being bought.
-    var rows = data.filter(function (i) { return i.buyPrice > 0; }).map(function (i) {
-      return [i.itemId, i.name, i.buyPrice, i.bulkThreshold || 0, i.bulkBuyPrice || 0];
-    });
+    var rows = data.map(function (i) {
+      return [Number(i.itemId), String(i.name), Number(i.buyPrice), Number(i.bulkThreshold) || 0, Number(i.bulkBuyPrice) || 0];
+    }).filter(function (r) { return r[0] && r[2] > 0; });
     if (!rows.length) throw new Error('The pricelist of player ' + id + ' is empty or not public.');
+    syncCaches();
     S.lists[id] = { t: Date.now(), rows: rows };
     trimLists();
     store.set('lists', S.lists);
@@ -332,6 +386,11 @@
   }
   function label(id) { return knownName(id) || 'Player ' + id; }
 
+  // Several notices can come up during one action
+  function warn(text) {
+    S.msg = { type: 'warn', text: (S.msg && S.msg.type === 'warn' ? S.msg.text + ' ' : '') + text };
+  }
+
   async function run(task) {
     if (S.busy) return;
     S.busy = true; S.msg = null; render();
@@ -345,35 +404,61 @@
   // Market values may be missing: the list is then shown without percentages.
   async function ensureMarket(force) {
     var torn = S.source === 'torn';
+    syncCaches();
     try {
       if (torn) { if (stale(S.market, MARKET_TTL, force)) await fetchMarket(); }
       else if (stale(S.w3b, LIST_TTL, force)) await fetchW3bMarket();
     } catch (e) {
-      S.msg = {
-        type: 'warn',
-        text: (values() ? 'Market values are out of date (loaded ' + ago(values().t) + '). ' : 'No market values, so no percentages. ') + e.message
-      };
+      warn((values() ? 'Market values are out of date (loaded ' + ago(values().t) + '). ' : 'No market values, so no percentages. ') + e.message);
       return;
     }
     // TornW3B has no item categories. With a key they come from Torn, about once a week.
     if (!torn && getKey() && stale(S.market, TYPES_TTL, false)) {
       try { await fetchMarket(); }
-      catch (e) { if (!S.market) S.msg = { type: 'warn', text: 'Item categories could not be loaded. ' + e.message }; }
+      catch (e) { if (!S.market) warn('Item categories could not be loaded. ' + e.message); }
     }
   }
   async function ensureOwn(force) {
     if (S.own.mode === 'text') {
       if (!S.own.text.trim()) throw new Error('Your own list is still empty. Fill it in under My list.');
+      if (values() && !ownReady()) throw new Error('None of your own entries match an item. Check them under My list.');
       return;
     }
     if (!S.own.id) throw new Error('You have not set up your own list yet. You can do that under My list.');
-    if (stale(S.lists[S.own.id], LIST_TTL, force)) await fetchList(S.own.id);
+    await refreshList(S.own.id, force, 'Your own list');
+  }
+
+  // Without a connection to TornW3B a saved copy is still useful
+  async function refreshList(id, force, what) {
+    syncCaches();
+    if (!stale(S.lists[id], LIST_TTL, force)) return;
+    try { await fetchList(id); }
+    catch (e) {
+      if (!S.lists[id]) throw e;
+      warn(what + ' could not be refreshed, showing the copy loaded ' + ago(S.lists[id].t) + '. ' + e.message);
+    }
+  }
+
+  function ownReady() {
+    if (S.own.mode === 'text') return parseOwnText(S.own.text).prices.size > 0;
+    return !!(S.own.id && S.lists[S.own.id]);
+  }
+  // A comparison with an empty list would show every item as missing
+  function checkCompare() {
+    if (!values() || (!S.compare && !S.resume)) return;
+    var ready = ownReady();
+    if (S.resume && ready) setCompare(true); // switched off below, own list is usable again
+    if (ready || !S.compare) return;
+    setCompare(false);
+    S.resume = true;
+    warn('The comparison was switched off because ' + (S.own.mode === 'text' ? 'you have not entered any usable prices yet.' : 'no TornW3B list of your own is loaded.'));
   }
 
   function openList(id, force) {
     return run(async function () {
       S.tab = 'list';
-      if (stale(S.lists[id], LIST_TTL, force)) await fetchList(id);
+      var current = force && !stale(S.lists[id], 0, true) && !stale(values(), 0, true);
+      await refreshList(id, force, 'This pricelist');
       if (S.current !== id) S.limit = PAGE;
       S.current = id;
       store.set('current', id);
@@ -382,16 +467,19 @@
       if (!name && getKey()) {
         try { name = (await fetchPlayer(id)).name; } catch (e) { /* the name is optional */ }
       }
+      sync();
       S.hist = [{ id: id, name: name, t: Date.now() }].concat(S.hist.filter(function (h) { return h.id !== id; })).slice(0, MAX_HISTORY);
       store.set('hist', S.hist);
       if (S.compare) {
         try { await ensureOwn(force); }
-        catch (e) { setCompare(false); S.msg = { type: 'warn', text: e.message }; }
+        catch (e) { setCompare(false); warn(e.message); }
       }
+      if (current && !S.msg) S.msg = { type: 'ok', text: 'Already up to date. Prices can be refreshed every ' + COOLDOWN / 1000 + ' seconds.' };
     });
   }
 
   function setCompare(on) {
+    S.resume = false;
     S.compare = on;
     store.set('compare', on);
     if (!on) {
@@ -402,6 +490,7 @@
   }
 
   function toggleFavList(id) {
+    sync();
     var has = S.favs.some(function (f) { return f.id === id; });
     S.favs = has ? S.favs.filter(function (f) { return f.id !== id; }) : S.favs.concat([{ id: id, name: knownName(id) }]);
     store.set('favs', S.favs);
@@ -410,6 +499,7 @@
   function rememberTerm(term) {
     term = term.trim();
     if (term.length < 2) return;
+    sync();
     S.terms = [term].concat(S.terms.filter(function (t) { return t.toLowerCase() !== term.toLowerCase(); })).slice(0, MAX_TERMS);
     store.set('terms', S.terms);
   }
@@ -436,7 +526,7 @@
       // The museum items are known even without categories from Torn
       parts.forEach(function (p) { if (p) p.type = type; });
       ['value', 'ref'].forEach(function (k) {
-        if (set[k] || !parts.every(function (p) { return p && p[k]; })) return;
+        if ((set[k] && !S.setSum) || !parts.every(function (p) { return p && p[k]; })) return;
         set[k] = parts.reduce(function (sum, p) { return sum + p[k]; }, 0);
         if (k === 'value') set.sum = true;
       });
@@ -457,14 +547,17 @@
     var prices = new Map(), errors = [], itemRules = [], typeRules = [];
     String(text || '').split(/\r?\n/).forEach(function (line, index) {
       if (!line.trim()) return;
+      var no = 'Line ' + (index + 1) + ': ';
+      if (byName.has(norm(line))) { errors.push(no + 'price is missing after ' + line.trim()); return; } // "Xbox 360" is a name
       var m = /^\s*(.+?)[\s;:=]+\$?([\d.,]+)\s*(%|[kmb])?\s*$/i.exec(line);
       var isPct = m && m[3] === '%';
       var amount = m ? (isPct ? parsePercent(m[2]) : parseAmount(m[2] + (m[3] || ''))) : null;
-      if (amount === null || amount <= 0) { errors.push('Line ' + (index + 1) + ': no price recognised'); return; }
+      if (amount === null || amount <= 0) { errors.push(no + 'no price recognised'); return; }
       var name = norm(m[1]);
       if (byName.has(name)) itemRules.push([byName.get(name), amount, isPct]);
       else if (byType.has(name) && isPct) byType.get(name).forEach(function (id) { typeRules.push([id, amount, true]); });
-      else errors.push('Line ' + (index + 1) + ': ' + m[1].trim() + ' not found');
+      else if (byType.has(name)) errors.push(no + 'categories such as ' + m[1].trim() + ' only work with a percentage');
+      else errors.push(no + m[1].trim() + ' not found' + (isPct && !S.market ? ' (categories other than Plushie and Flower need a Torn API key)' : ''));
     });
     typeRules.concat(itemRules).forEach(function (r) {
       if (!r[2]) { prices.set(r[0], r[1]); return; }
@@ -576,6 +669,9 @@
     '.grow{flex:1;min-width:180px}',
     'input[type=text],select,textarea{background:#141617;border:1px solid var(--line);border-radius:6px;padding:8px 10px;min-height:40px;width:100%;font-size:16px}',
     'textarea{min-height:200px;resize:vertical;font-family:monospace}',
+    '[aria-invalid=true]{border-color:var(--bad)!important}',
+    '.panel:focus{outline:none}',
+    '.msg .bar{margin-top:8px}.msg+form{margin-top:10px}',
     '::placeholder{color:#858e94;opacity:1}',
     // Hidden input without a password field, so browsers do not offer to save the key as a password
     '.secret{-webkit-text-security:disc}.secret::placeholder{-webkit-text-security:none}',
@@ -597,7 +693,7 @@
     '.row2 .f{min-width:170px}',
     '.check{display:inline-flex;align-items:center;gap:8px;min-height:40px;cursor:pointer}',
     '.check input{width:18px;height:18px;margin:0;accent-color:#5a9bd5}',
-    '.terms{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-top:8px;font-size:13px;color:var(--mute)}',
+    '.terms{min-height:28px;display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-top:8px;font-size:13px;color:var(--mute)}',
     '.terms button{border:1px solid var(--line);background:none;border-radius:14px;padding:4px 10px;min-height:28px;color:var(--text)}',
     '.sum{display:flex;flex-wrap:wrap;gap:4px 20px;margin:14px 0 6px;font-size:13px;color:var(--mute)}',
     '.sum b{color:var(--text)}',
@@ -646,7 +742,7 @@
   var shadow = host.attachShadow({ mode: 'open' });
   shadow.innerHTML = '<style>' + CSS + '</style><div class="root">' +
     '<button class="fab" type="button" aria-label="Open Pricelist Compare" title="Pricelist Compare">%</button>' +
-    '<section class="panel" role="dialog" aria-label="Pricelist Compare" hidden></section></div>';
+    '<section class="panel" role="dialog" aria-label="Pricelist Compare" tabindex="-1" hidden></section></div>';
   // Keep Torn's keyboard shortcuts from firing while typing
   ['keydown', 'keyup', 'keypress'].forEach(function (type) {
     host.addEventListener(type, function (e) { e.stopPropagation(); });
@@ -659,14 +755,36 @@
 
   var TABS = [['list', 'Compare'], ['saved', 'Saved'], ['own', 'My list'], ['settings', 'Settings']];
 
-  function render() {
+  // Rebuilding the view removes the focused element. Put the focus and cursor back afterwards.
+  function keepFocus(rebuild) {
+    var a = shadow.activeElement, sel = '', range = null;
+    if (!a || !panel.contains(a)) { rebuild(); return; }
+    if (a.id) sel = '#' + a.id;
+    else ['k', 'b', 'c', 'm', 's', 'a', 'v'].forEach(function (d) {
+      if (a.dataset[d] !== undefined) sel += '[data-' + d + '="' + quoteAttr(a.dataset[d]) + '"]';
+    });
+    if (typeof a.selectionStart === 'number') range = [a.selectionStart, a.selectionEnd];
+    rebuild();
+    if (panel.hidden || (shadow.activeElement && panel.contains(shadow.activeElement))) return;
+    var n = sel && $(sel);
+    if (n && !n.disabled) {
+      n.focus({ preventScroll: true });
+      if (range && n.setSelectionRange) n.setSelectionRange(range[0], range[1]);
+    }
+    if (!shadow.activeElement) panel.focus({ preventScroll: true });
+  }
+  function quoteAttr(v) { return String(v).replace(/["\\]/g, '\\$&'); }
+
+  function render() { keepFocus(rebuildPanel); }
+  function rebuildPanel() {
     fab.hidden = S.open;
     panel.hidden = !S.open;
     if (!S.open) return;
     var oldBody = $('.body');
     var sameTab = panel.dataset.tab === S.tab;
     var scroll = oldBody && sameTab ? oldBody.scrollTop : 0;
-    var typed = $('#lid') ? $('#lid').value : '';
+    var typed = {};
+    ['lid', 'oid', 'key'].forEach(function (id) { if (sameTab && $('#' + id)) typed[id] = $('#' + id).value; });
     panel.dataset.tab = S.tab;
     panel.innerHTML =
       '<div class="head"><h1>Pricelist Compare</h1><button class="icon info' + (S.tab === 'info' ? ' act' : '') + '" data-a="info" aria-expanded="' + (S.tab === 'info') + '" aria-label="Info" title="Info"><span>i</span></button><button class="icon" data-a="close" aria-label="Close">✕</button></div>' +
@@ -674,8 +792,8 @@
         return '<button role="tab" data-a="tab" data-v="' + t[0] + '" aria-selected="' + (S.tab === t[0]) + '">' + t[1] + '</button>';
       }).join('') + '</div><div class="body">' +
       { list: viewList, saved: viewSaved, own: viewOwn, settings: viewSettings, info: viewInfo }[S.tab]() + '</div>';
-    if ($('#lid') && typed && sameTab) $('#lid').value = typed;
-    if (S.tab === 'list') renderRows();
+    Object.keys(typed).forEach(function (id) { if ($('#' + id)) $('#' + id).value = typed[id]; });
+    if (S.tab === 'list') rebuildRows();
     $('.body').scrollTop = scroll;
   }
 
@@ -686,8 +804,21 @@
   }
 
   function star(on, action, id, what) {
-    return '<button class="icon' + (on ? ' on' : '') + '" data-a="' + action + '" data-v="' + id + '" aria-pressed="' + on + '" aria-label="' +
+    return '<button class="icon' + (on ? ' on' : '') + '" data-a="' + action + '" data-v="' + esc(id) + '" aria-pressed="' + on + '" aria-label="' +
       esc(what) + (on ? ': remove from favourites' : ': add to favourites') + '">' + (on ? '★' : '☆') + '</button>';
+  }
+
+  // Filter fields hold free text; anything that is not a number is marked and ignored
+  function badFilter(k) {
+    var v = S.filter[k];
+    return !!String(v).trim() && (k === 'minMv' ? parseAmount(v) : parsePercent(v)) === null;
+  }
+  function invalid(k) { return badFilter(k) ? ' aria-invalid="true"' : ''; }
+
+  function pdaNotice() {
+    if (!pdaUndecided()) return '';
+    return '<div class="msg">Torn PDA offers its API key to this script. It adds item categories and player names, stays on this device and is sent only to api.torn.com. The script also works without it.' +
+      '<div class="bar"><button class="btn main" data-a="pdaYes">Use the key</button><button class="btn" data-a="pdaNo">Continue without</button><button class="btn" data-a="tab" data-v="settings">Details</button></div></div>';
   }
 
   var BASES = { market: 'Market value', avg: 'Bazaar average', low: 'Lowest bazaar' };
@@ -699,7 +830,7 @@
     var html = '<form class="bar" data-f="open"><input class="grow" style="width:auto" id="lid" type="text" autocomplete="off" aria-label="Pricelist" placeholder="Player ID or pricelist link">' +
       '<button class="btn main" type="submit"' + dis + '>Load</button>' +
       (profile ? '<button class="btn" type="button" data-a="open" data-v="' + profile + '"' + dis + '>Open profile [' + profile + ']</button>' : '') +
-      '</form>' + msgHtml();
+      '</form>' + pdaNotice() + msgHtml();
     var list = S.lists[S.current];
     if (!list) {
       if (S.favs.length || S.hist.length) html += '<h3>Quick select</h3>' + S.favs.concat(S.hist.filter(function (h) {
@@ -729,9 +860,9 @@
         var m = median(types[t].map(function (r) { return r.pct; }).filter(function (v) { return v !== null; }));
         return '<option value="' + esc(t) + '"' + (f.type === t ? ' selected' : '') + '>' + esc(t) + ' (' + types[t].length + (m !== null ? ', Median ' + pct(m, 0) : '') + ')</option>';
       }).join('') + '</select></label>' +
-      '<label class="f">Buy from %<input data-k="min" type="text" inputmode="decimal" value="' + esc(f.min) + '"></label>' +
-      '<label class="f">Buy up to %<input data-k="max" type="text" inputmode="decimal" value="' + esc(f.max) + '"></label>' +
-      '<label class="f">Min. value<input data-k="minMv" type="text" placeholder="e.g. 10k" value="' + esc(f.minMv) + '"></label></div>';
+      '<label class="f">Buy from %<input data-k="min" type="text" inputmode="decimal"' + invalid('min') + ' value="' + esc(f.min) + '"></label>' +
+      '<label class="f">Buy up to %<input data-k="max" type="text" inputmode="decimal"' + invalid('max') + ' value="' + esc(f.max) + '"></label>' +
+      '<label class="f">Min. value<input data-k="minMv" type="text"' + invalid('minMv') + ' placeholder="e.g. 10k" value="' + esc(f.minMv) + '"></label></div>';
 
     html += '<div class="terms" id="terms">' + termsHtml() + '</div>';
 
@@ -757,7 +888,8 @@
       '<button data-a="clearTerms" aria-label="Clear recent searches">✕</button>';
   }
 
-  function renderRows() {
+  function renderRows() { keepFocus(rebuildRows); }
+  function rebuildRows() {
     var box = $('#rows');
     if (!box) return;
     var rows = applyFilter(buildRows()), cmp = S.compare, base = basisLabel();
@@ -765,12 +897,13 @@
     var count = function (rel) { return rows.filter(function (r) { return r.rel === rel; }).length; };
     var html = '<div class="sum"><span><b>' + rows.length + '</b> items</span>' +
       (pcts.length ? '<span>Median buy <b>' + pct(median(pcts)) + '</b></span><span>At 100% or more: <b>' + pcts.filter(function (v) { return v >= 100; }).length + '</b></span>' : '') +
-      (cmp ? '<span>Other list pays more: <b>' + count('more') + '</b></span><span>I pay more: <b>' + count('less') + '</b></span>' : '') + '</div>';
+      (cmp ? '<span>Other list pays more: <b>' + count('more') + '</b></span><span>I pay more: <b>' + count('less') + '</b></span>' : '') +
+      (['min', 'max', 'minMv'].some(badFilter) ? '<span class="bad">A filter value is not a number and is ignored</span>' : '') + '</div>';
     if (!rows.length) { box.innerHTML = html + '<p class="empty">No items match these filters.</p>'; return; }
     html += '<div class="t th' + (cmp ? ' cmp' : '') + '"><span></span><span>Item</span><span>' + base + '</span><span>Buy price</span><span>Buy %</span>' +
       (cmp ? '<span>My price</span><span>My %</span><span>Difference</span>' : '') + '</div>';
     html += rows.slice(0, S.limit).map(function (r) {
-      var bulk = r.bulkQty && r.bulkPrice ? ' · from ' + r.bulkQty + ' pcs ' + money(r.bulkPrice) + (r.mv ? ' (' + pct(r.bulkPrice / r.mv * 100) + ')' : '') : '';
+      var bulk = r.bulkQty && r.bulkPrice ? ' · from ' + esc(r.bulkQty) + ' pcs ' + money(r.bulkPrice) + (r.mv ? ' (' + pct(r.bulkPrice / r.mv * 100) + ')' : '') : '';
       var set = r.sum ? ' · ' + base.toLowerCase() + ' = sum of parts' : '';
       return '<div class="t r' + (cmp ? ' cmp' : '') + '">' + star(S.itemFavs.indexOf(r.id) >= 0, 'favItem', r.id, r.name) +
         '<div class="nm">' + esc(r.name) + '<small>' + esc(r.type) + set + bulk + '</small></div>' +
@@ -786,8 +919,8 @@
   function entry(e, removeAction) {
     var isFav = S.favs.some(function (f) { return f.id === e.id; });
     return '<div class="ent">' + star(isFav, 'favList', e.id, label(e.id)) +
-      '<button class="go" data-a="open" data-v="' + e.id + '"' + (S.busy ? ' disabled' : '') + '>' + esc(e.name || label(e.id)) + '<small>[' + e.id + ']' + (e.t ? ' · ' + ago(e.t) : '') + '</small></button>' +
-      (removeAction ? '<button class="icon" data-a="' + removeAction + '" data-v="' + e.id + '" aria-label="' + esc(label(e.id)) + ': remove">✕</button>' : '') + '</div>';
+      '<button class="go" data-a="open" data-v="' + esc(e.id) + '"' + (S.busy ? ' disabled' : '') + '>' + esc(e.name || label(e.id)) + '<small>[' + esc(e.id) + ']' + (e.t ? ' · ' + ago(e.t) : '') + '</small></button>' +
+      (removeAction ? '<button class="icon" data-a="' + removeAction + '" data-v="' + esc(e.id) + '" aria-label="' + esc(label(e.id)) + ': remove">✕</button>' : '') + '</div>';
   }
 
   function viewSaved() {
@@ -811,15 +944,16 @@
         '<p class="sub" style="margin-top:12px">Your list must be public on TornW3B.</p>';
     }
     return html + '<p>One entry per line, as a price or as a percentage of the market value. A category name applies the percentage to the whole category; individual items take priority.</p>' +
-      '<textarea id="otext" aria-label="My prices" spellcheck="false" placeholder="Plushie 102%&#10;Flower 101%&#10;Xanax 830000&#10;Feathery Hotel Coupon 13.4m">' + esc(o.text) + '</textarea>' +
+      '<textarea id="otext" aria-label="My prices" spellcheck="false" placeholder="Plushie 102%&#10;Flower 101%&#10;Xanax 830000&#10;Feathery Hotel Coupon 13.4m">' + esc(S.draft === undefined ? o.text : S.draft) + '</textarea>' +
       '<div class="bar" style="margin-top:8px"><button class="btn main" data-a="saveText"' + dis + '>Save</button></div>';
   }
 
   function viewSettings() {
     var own = store.get('key', '');
-    var status = own ? 'Your own key is saved (ends in ' + esc(own.slice(-3)) + ').' : isPdaKey() ? 'The key from Torn PDA is being used.' : 'No key saved. ' + (S.source === 'torn' ? 'Torn as the source of market values needs one.' : 'The script works without one. A key adds item categories and player names.');
+    var status = own ? 'Your own key is saved (ends in ' + esc(own.slice(-3)) + ').' : getKey() ? 'The key from Torn PDA is being used.' : 'No key saved. ' + (S.source === 'torn' ? 'Torn as the source of market values needs one.' : 'The script works without one. A key adds item categories and player names.');
+    var block = activeBlock(getKey());
     var tos = [
-      ['Data storage', 'Only locally on this device: settings, history, favourites and cached prices'],
+      ['Data storage', 'Only locally on this device: settings, your API key, your own prices, history, recent searches, favourites and cached prices'],
       ['Data sharing', 'None. TornW3B (weav3r.dev) receives requests for market values and for the player ID of a pricelist, never your key.'],
       ['Purpose of use', 'Fetch item categories and market values, show player names for pricelists, detect your own player ID'],
       ['Key storage and sharing', 'Only locally on this device, sent exclusively to api.torn.com'],
@@ -828,7 +962,10 @@
     return '<h3>Source of market values</h3><div class="row2" style="margin-top:0">' +
       '<label class="check"><input type="radio" name="src" data-s="w3b"' + (S.source === 'w3b' ? ' checked' : '') + (S.busy ? ' disabled' : '') + '>TornW3B (no key needed, includes bazaar prices)</label>' +
       '<label class="check"><input type="radio" name="src" data-s="torn"' + (S.source === 'torn' ? ' checked' : '') + (S.busy ? ' disabled' : '') + '>Torn API (key needed)</label></div>' +
-      '<h3>Torn API key</h3><p>' + status + '</p>' + msgHtml() +
+      '<label class="check"><input type="checkbox" data-c="setSum"' + (S.setSum || S.source === 'torn' ? ' checked' : '') + (S.source === 'torn' ? ' disabled' : '') + '>Value Flower and Plushie Set as the sum of their items</label>' +
+      '<h3>Torn API key</h3><p>' + status + '</p>' +
+      (isPdaKey() && !own ? '<label class="check"><input type="checkbox" data-c="pda"' + (getKey() ? ' checked' : '') + '>Use the key from Torn PDA</label>' : '') +
+      (block ? '<div class="msg err">' + esc(blockText(block)) + (block.key ? '<div class="bar"><button class="btn" data-a="unblock">I fixed it, allow this key again</button></div>' : '') + '</div>' : '') + msgHtml() +
       '<form class="bar" data-f="key"><input class="grow secret" style="width:auto" id="key" type="text" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" data-lpignore="true" data-1p-ignore data-bwignore maxlength="16" aria-label="API key" placeholder="16-character key">' +
       '<button class="btn main" type="submit">Save</button>' + (own ? '<button class="btn" type="button" data-a="delKey">Delete</button>' : '') + '</form>' +
       '<p class="sub" style="margin-top:10px"><a href="https://www.torn.com/preferences.php#tab=api" target="_blank" rel="noopener">Create a key in Torn</a>. A Public key is enough.</p>' +
@@ -865,21 +1002,27 @@
     clearTerms: function () { S.terms = []; store.set('terms', []); render(); },
     favList: function (v) { toggleFavList(Number(v)); render(); },
     favItem: function (v) {
+      sync();
       var id = Number(v), i = S.itemFavs.indexOf(id);
       if (i >= 0) S.itemFavs.splice(i, 1); else S.itemFavs.push(id);
       store.set('itemFavs', S.itemFavs);
       renderRows();
     },
-    delHist: function (v) { S.hist = S.hist.filter(function (h) { return h.id !== Number(v); }); store.set('hist', S.hist); render(); },
+    delHist: function (v) { sync(); S.hist = S.hist.filter(function (h) { return h.id !== Number(v); }); store.set('hist', S.hist); render(); },
     clearHist: function () { S.hist = []; store.set('hist', []); render(); },
-    delKey: function () { store.set('key', ''); S.msg = { type: 'ok', text: 'Key deleted.' }; render(); },
+    pdaYes: function () { store.set('pdaKey', true); run(function () { return ensureMarket(false); }); },
+    pdaNo: function () { store.set('pdaKey', false); render(); },
+    unblock: function () { clearKeyBlock(); S.msg = { type: 'ok', text: 'The key will be used again with your next request.' }; render(); },
+    delKey: function () { store.set('key', ''); clearKeyBlock(); S.msg = { type: 'ok', text: 'Key deleted.' }; render(); },
     ownAuto: function () {
       run(async function () { var me = await fetchPlayer(null); await setOwnId(me.id, me.name); });
     },
     saveText: function () {
       var text = $('#otext').value;
       run(async function () {
-        S.own.text = text; store.set('own', S.own);
+        sync();
+        S.own.mode = 'text'; S.own.text = text; store.set('own', S.own);
+        S.draft = undefined;
         await ensureMarket(false);
         if (!values()) return; // keep the notice from ensureMarket
         var res = parseOwnText(text);
@@ -888,6 +1031,7 @@
           text: res.prices.size + ' items saved.' + (res.errors.length ? ' ' + res.errors.slice(0, 5).join('. ') + (res.errors.length > 5 ? ' and ' + (res.errors.length - 5) + ' more.' : '.') : '') +
             (res.partial ? ' Without a Torn API key, Plushie and Flower only cover the museum set items.' : '')
         };
+        checkCompare();
       });
     }
   };
@@ -895,9 +1039,12 @@
   async function setOwnId(id, name) {
     if (!id) throw new Error('The player ID could not be determined.');
     if (stale(S.lists[id], LIST_TTL, false)) await fetchList(id);
+    sync();
     S.own.id = id; S.own.name = name || knownName(id); S.own.mode = 'w3b';
     store.set('own', S.own);
+    if ($('#oid')) $('#oid').value = '';
     S.msg = { type: 'ok', text: 'Your list is saved (' + S.lists[id].rows.length + ' items).' };
+    checkCompare();
   }
   function saveFilter() { S.limit = PAGE; store.set('filter', S.filter); }
 
@@ -913,7 +1060,7 @@
     if (kind === 'key') {
       var key = $('#key').value.trim();
       if (!/^[A-Za-z0-9]{16}$/.test(key)) S.msg = { type: 'err', text: 'An API key has exactly 16 letters and digits.' };
-      else { store.set('key', key); store.set('badKey', ''); S.msg = { type: 'ok', text: 'Key saved.' }; }
+      else { store.set('key', key); clearKeyBlock(); $('#key').value = ''; S.msg = { type: 'ok', text: 'Key saved.' }; }
       render();
       return;
     }
@@ -923,12 +1070,17 @@
     else { $('#lid').value = ''; openList(id, false); }
   });
 
+  // Leaving the search field updates the recent searches. Without this, a click on one of them gets lost.
+  panel.addEventListener('mousedown', function (e) { if (e.target.closest('#terms')) e.preventDefault(); });
+
   var typing;
   panel.addEventListener('input', function (e) {
     var el = e.target;
+    if (el.id === 'otext') S.draft = el.value;
     var key = el.id === 'q' ? 'q' : el.tagName === 'INPUT' ? el.dataset.k : null;
     if (!key) return;
     S.filter[key] = el.value;
+    if (key !== 'q') el.setAttribute('aria-invalid', badFilter(key));
     clearTimeout(typing);
     typing = setTimeout(function () { saveFilter(); renderRows(); }, 150);
   });
@@ -937,11 +1089,16 @@
     if (el.id === 'q') {
       // only remember once the search field is left or confirmed
       rememberTerm(el.value);
-      if ($('#terms')) $('#terms').innerHTML = termsHtml();
+      // after a click that may be in progress has landed
+      setTimeout(function () { if ($('#terms')) $('#terms').innerHTML = termsHtml(); }, 300);
     } else if (el.tagName === 'SELECT' && el.dataset.k) {
       S.filter[el.dataset.k] = el.value; saveFilter(); renderRows();
     } else if (el.dataset.c === 'fav') {
       S.filter.fav = el.checked; saveFilter(); renderRows();
+    } else if (el.dataset.c === 'setSum') {
+      S.setSum = el.checked; store.set('setSum', S.setSum); marketMap = null; render();
+    } else if (el.dataset.c === 'pda') {
+      store.set('pdaKey', el.checked); render();
     } else if (el.dataset.c === 'compare') {
       if (!el.checked) { setCompare(false); render(); return; }
       run(async function () { await ensureOwn(false); setCompare(true); });
@@ -954,15 +1111,20 @@
         if (!S.msg) S.msg = { type: 'ok', text: 'Market values now come from ' + (S.source === 'torn' ? 'Torn.' : 'TornW3B.') };
       });
     } else if (el.dataset.m) {
-      S.own.mode = el.dataset.m; store.set('own', S.own); S.msg = null; render();
+      sync();
+      S.own.mode = el.dataset.m; store.set('own', S.own); S.msg = null;
+      checkCompare();
+      render();
     }
   });
   panel.addEventListener('keydown', function (e) { if (e.key === 'Escape') ACTIONS.close(); });
 
   function openPanel() {
     S.open = true;
+    sync(); syncCaches(); checkCompare();
     if (S.source === 'torn' && !getKey() && !S.msg) S.msg = { type: 'warn', text: 'The script needs a Torn API key to calculate percentages (Public access is enough). Add one under Settings, or switch the source to TornW3B there.' };
     render();
+    panel.focus({ preventScroll: true }); // so that Escape works right away
   }
 
   // Draggable button, position saved as a fraction of the window
