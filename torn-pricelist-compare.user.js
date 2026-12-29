@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Torn Pricelist Compare
 // @namespace    torn-pricelist-compare
-// @version      1.4.2
+// @version      1.5.0
 // @description  Compares public TornW3B pricelists with Torn market values (buy price in %) and with your own pricelist. Desktop and Torn PDA.
 // @author       St3elz
 // @license      MIT
@@ -40,9 +40,10 @@
   // ---------------------------------------------------------------- Constants
 
   var NAME = 'Torn Pricelist Compare';
-  var VERSION = '1.4.2';       // keep in sync with @version
+  var VERSION = '1.5.0';       // keep in sync with @version
   var AUTHOR = 'St3elz';
   var CHANGELOG = [
+    ['1.5.0', ['New Sell tab: finds the best buyers for your items and bundles them into few trades']],
     ['1.4.2', ['Saved copies are only removed when TornW3B confirms that the pricelist no longer exists']],
     ['1.4.1', ['Saved copies of pricelists that are no longer public are removed']],
     ['1.4.0', ['Export and import history and favourite pricelists to use them on other devices']],
@@ -74,6 +75,9 @@
   var MAX_TERMS = 10;
   var MAX_CACHED_LISTS = 5;
   var PAGE = 100;
+  var MAX_LOT = 30;            // different items per buyer search, one request each
+  var OFFERS_TTL = 5 * MIN;    // reuse offers of a search that is repeated or continued
+  var LOT_LISTS = 6;           // full pricelists to load for bulk, set and missing prices
 
   // Torn PDA replaces this placeholder with the key from the app.
   var PDA_KEY = '###PDA-APIKEY###';
@@ -133,9 +137,17 @@
     hist: store.get('hist', []),                 // [{id,name,t}]
     itemFavs: store.get('itemFavs', []),
     terms: store.get('terms', []),
+    sell: Object.assign({ text: '', minGain: '20k', skipLoss: true }, store.get('sell', {})),
+    sellData: store.get('sellData', null),       // last buyer search, see searchBuyers
+    skipped: [],                                 // buyers left out of the suggestions
+    sellPick: -1,                                // chosen plan, -1 = recommended
+    cancel: false,
+    busyText: '',
     own: store.get('own', { mode: 'w3b', id: null, name: '', text: '' })
   };
   var marketMap = null;
+  // Opening a buyer's profile reloads the page, so come back to the search afterwards
+  if (store.get('sellTab', false) && S.sellData && Date.now() - S.sellData.t < 30 * MIN) S.tab = 'sell';
 
   // Other Torn tabs may have saved something since this one was loaded, so take over the
   // stored state before changing it. Writing back an old copy would undo their changes.
@@ -245,6 +257,21 @@
     });
   }
 
+  function sleep(ms) { return new Promise(function (done) { setTimeout(done, ms); }); }
+
+  // Longer searches wait for a free slot instead of failing
+  async function waitForSlot(text) {
+    for (;;) {
+      if (S.cancel) throw new Error('cancelled');
+      var now = Date.now();
+      var recent = store.get('stamps', []).filter(function (t) { return now - t < MIN; });
+      if (recent.length < MAX_PER_MIN) { progress(text); return; }
+      var wait = Math.min.apply(null, recent) + MIN - now + 50;
+      progress(text + ' Waiting ' + Math.ceil(wait / 1000) + ' s to stay within the request limit.');
+      await sleep(Math.min(wait, 1000));
+    }
+  }
+
   function budget() {
     var now = Date.now();
     var stamps = store.get('stamps', []).filter(function (t) { return now - t < MIN; });
@@ -346,7 +373,11 @@
     var data;
     try { data = JSON.parse(res.text); } catch (e) { data = null; }
     if (notFound && saysGone(res, data)) throw goneError(notFound);
-    if (res.status !== 200 || !data) throw new Error('TornW3B is currently unavailable (status ' + res.status + ').');
+    if (res.status !== 200 || !data) {
+      var err = new Error('TornW3B is currently unavailable (status ' + res.status + ').');
+      err.status = res.status;
+      throw err;
+    }
     return data;
   }
 
@@ -426,7 +457,7 @@
 
   async function run(task) {
     if (S.busy) return;
-    S.busy = true; S.msg = null; render();
+    S.busy = true; S.msg = null; S.busyText = ''; S.cancel = false; render();
     try { await task(); }
     catch (e) { S.msg = { type: 'err', text: e.message || String(e) }; }
     S.busy = false; render();
@@ -489,7 +520,7 @@
 
   function openList(id, force) {
     return run(async function () {
-      S.tab = 'list'; S.transfer = '';
+      S.tab = 'list'; S.transfer = ''; store.set('sellTab', false);
       var current = force && !stale(S.lists[id], 0, true) && !stale(values(), 0, true);
       await refreshList(id, force, 'This pricelist');
       if (S.current !== id) S.limit = PAGE;
@@ -690,6 +721,289 @@
     return rows;
   }
 
+  // ----------------------------------------------------------------- Find buyers
+
+  // "Panda Plushie 40", "40x Panda Plushie", "Panda Plushie x40 @ 49,000" (price paid per item).
+  // Museum sets are split into their items: TornW3B has no buyer search for sets.
+  function parseLot(text) {
+    var market = getMarketMap(), byName = new Map(), items = new Map(), errors = [];
+    market.forEach(function (v, id) { if (v.name) byName.set(norm(v.name), id); });
+    var own = ownPrices();
+    var add = function (id, qty, cost) {
+      var m = market.get(id), known = items.get(id);
+      if (known) { known.qty += qty; if (cost) known.cost = cost; return; }
+      items.set(id, { id: id, name: m ? m.name : 'Item ' + id, qty: qty, cost: cost || own.get(id) || 0, mv: m ? m.ref : 0 });
+    };
+    String(text || '').split(/\r?\n/).forEach(function (line, index) {
+      if (!line.trim()) return;
+      var no = 'Line ' + (index + 1) + ': ', cost = 0, rest = line.trim();
+      var paid = /^(.*?)\s*@\s*(.*)$/.exec(rest);
+      if (paid) {
+        rest = paid[1]; cost = parseAmount(paid[2]);
+        if (!cost) { errors.push(no + 'no price recognised after @'); return; }
+      }
+      var id = byName.get(norm(rest)), qty = 1;
+      if (id === undefined) {
+        var back = /^(.+?)(?:\s+x|\s*[\u00d7:;=])?\s*(\d[\d.,]*k?)\s*x?$/i.exec(rest), front = /^(\d[\d.,]*k?)\s*[x\u00d7]?\s+(.+)$/i.exec(rest);
+        if (back && byName.has(norm(back[1]))) { id = byName.get(norm(back[1])); qty = parseAmount(back[2]); }
+        else if (front && byName.has(norm(front[2]))) { id = byName.get(norm(front[2])); qty = parseAmount(front[1]); }
+      }
+      if (id === undefined) { errors.push(no + rest + ' not found'); return; }
+      if (!qty || qty > 1e7) { errors.push(no + 'no valid quantity'); return; }
+      if (SETS[id]) SETS[id].forEach(function (part) { add(part, qty, 0); });
+      else if (id < 0) errors.push(no + rest + ' cannot be searched');
+      else add(id, qty, cost);
+    });
+    return { items: Array.from(items.values()), errors: errors };
+  }
+
+  // sellData: {t, text, lot, offers: {itemId: {t, rows}}, lists: {playerId: {t, price, sets}}}
+  // offers row: [playerId, name, price, rating, lastTrade, lastAction]
+  // price: {itemId: [price, bulkQty, bulkPrice]}, sets: {setId: price}
+  function saveSell() { store.set('sellData', S.sellData); }
+
+  async function fetchOffers(id) {
+    var data = await w3bApi('marketplace/' + id + '/traders?limit=25');
+    var seen = {};
+    return (Array.isArray(data.traders) ? data.traders : []).map(function (t) {
+      return [Number(t.player_id), String(t.player_name || ''), Number(t.price) || 0, Number(t.rating && t.rating.total) || 0, Number(t.last_trade) || 0, Number(t.last_action) || 0];
+    }).filter(function (o) {
+      if (!o[0] || o[2] <= 0 || seen[o[0]]) return false; // a sponsored buyer can be listed twice
+      return (seen[o[0]] = true);
+    });
+  }
+
+  function searchBuyers() {
+    return run(async function () {
+      sync(); syncCaches();
+      await ensureMarket(false);
+      if (!values()) return;
+      if (S.own.mode === 'w3b' && S.own.id && !S.lists[S.own.id]) {
+        try { await fetchList(S.own.id); } catch (e) { warn('Your own prices could not be loaded, so there is no profit. ' + e.message); }
+      }
+      var text = S.sell.text, lot = parseLot(text);
+      if (!lot.items.length) throw new Error(lot.errors.length ? lot.errors.slice(0, 5).join('. ') + '.' : 'Enter the items you want to sell first.');
+      if (lot.items.length > MAX_LOT) throw new Error('These are ' + lot.items.length + ' different items. Please search for at most ' + MAX_LOT + ' at a time.');
+      if (lot.errors.length) warn(lot.errors.slice(0, 5).join('. ') + '.');
+
+      var old = S.sellData || {}, now = Date.now(), data = { t: now, text: text, lot: lot.items, offers: {}, lists: {} };
+      lot.items.forEach(function (i) {
+        var o = old.offers && old.offers[i.id];
+        if (o && now - o.t < OFFERS_TTL) data.offers[i.id] = o;
+      });
+      S.sellData = data; S.sellPick = -1; S.skipped = [];
+      var todo = lot.items.filter(function (i) { return !data.offers[i.id]; });
+      try {
+        for (var n = 0; n < todo.length; n++) {
+          await waitForSlot('Finding buyers: item ' + (n + 1) + ' of ' + todo.length + '.');
+          var rows = [];
+          try { rows = await fetchOffers(todo[n].id); }
+          catch (e) { if (e.status !== 404 && e.status !== 400) throw e; } // nobody can be found for this item
+          data.offers[todo[n].id] = { t: Date.now(), rows: rows };
+          saveSell();
+        }
+        // The buyer search has no bulk or set prices and only the top buyers of each item
+        var picks = candidates(data);
+        for (var c = 0; c < picks.length; c++) {
+          await waitForSlot('Checking pricelists: ' + (c + 1) + ' of ' + picks.length + '.');
+          try { data.lists[picks[c]] = await fetchLotPrices(picks[c], data.lot); }
+          catch (e) { if (!e.gone && e.status !== 404) throw e; }
+          saveSell();
+        }
+      } catch (e) {
+        var left = lot.items.filter(function (i) { return !data.offers[i.id]; }).length;
+        warn((e.message === 'cancelled' ? 'Search cancelled.' : 'The search stopped early. ' + e.message) +
+          (left ? ' ' + left + ' of ' + lot.items.length + ' items were not checked.' : ' Bulk and set prices may be missing.'));
+      }
+      saveSell();
+    });
+  }
+
+  async function fetchLotPrices(id, lot) {
+    var data = await w3bApi('pricelist/' + id, 'Player ' + id + ' has no public pricelist on TornW3B.');
+    if (!Array.isArray(data)) throw new Error('TornW3B returned an unexpected response.');
+    var wanted = {}, out = { t: Date.now(), price: {}, sets: {} };
+    lot.forEach(function (i) { wanted[i.id] = true; });
+    data.forEach(function (i) {
+      var item = Number(i.itemId), price = Number(i.buyPrice) || 0;
+      if (price <= 0) return;
+      if (SETS[item]) out.sets[item] = price;
+      else if (wanted[item]) out.price[item] = [price, Number(i.bulkThreshold) || 0, Number(i.bulkBuyPrice) || 0];
+    });
+    return out;
+  }
+
+  // All buyers of a search with their prices for the lot
+  function buyers(data) {
+    var map = new Map();
+    data.lot.forEach(function (i) {
+      ((data.offers[i.id] && data.offers[i.id].rows) || []).forEach(function (o) {
+        if (o[0] === S.own.id || S.skipped.indexOf(o[0]) >= 0) return;
+        var b = map.get(o[0]);
+        if (!b) map.set(o[0], b = { id: o[0], name: o[1], rating: o[3], trade: o[4], action: o[5], price: {}, sets: {} });
+        b.price[i.id] = [o[2], 0, 0];
+      });
+    });
+    map.forEach(function (b) {
+      var l = data.lists[b.id];
+      if (l) { b.price = l.price; b.sets = l.sets; }
+    });
+    return Array.from(map.values());
+  }
+
+  function unitPrice(b, item, qty) {
+    var p = b.price[item.id];
+    if (!p || !qty) return 0;
+    var price = p[1] && p[2] && qty >= p[1] ? p[2] : p[0];
+    return S.sell.skipLoss && item.cost && price < item.cost ? 0 : price;
+  }
+
+  // Best split of the lot for one, two, three and any number of buyers.
+  // Every item goes completely to the buyer who pays most, except for complete museum sets.
+  function makePlans(data) {
+    var lot = data.lot, all = buyers(data);
+    var index = new Map(lot.map(function (i, n) { return [i.id, n]; }));
+    var groups = Object.keys(SETS).map(function (id) {
+      var parts = SETS[id].map(function (p) { return index.get(p); });
+      if (parts.some(function (n) { return n === undefined; })) return null;
+      var qty = Math.min.apply(null, parts.map(function (n) { return lot[n].qty; }));
+      var costs = parts.map(function (n) { return lot[n].cost; });
+      return { id: id, parts: parts, qty: qty, cost: costs.every(Boolean) ? costs.reduce(function (a, b) { return a + b; }, 0) : 0 };
+    }).filter(Boolean);
+    var rest = lot.map(function (i, n) {
+      var g = groups.filter(function (x) { return x.parts.indexOf(n) >= 0; })[0];
+      return g ? i.qty - g.qty : i.qty;
+    });
+    all.forEach(function (b) {
+      b.full = lot.map(function (i) { return unitPrice(b, i, i.qty) * i.qty; });
+      b.rest = lot.map(function (i, n) { return unitPrice(b, i, rest[n]) * rest[n]; });
+      b.set = groups.map(function (g) {
+        var p = b.sets[g.id] || 0;
+        return S.sell.skipLoss && g.cost && p < g.cost ? 0 : p * g.qty;
+      });
+      b.alone = total([b]);
+    });
+    all.sort(function (a, b) { return b.alone - a.alone || b.rating - a.rating; });
+
+    function best(key, team, n) {
+      var top = 0;
+      for (var t = 0; t < team.length; t++) if (team[t][key][n] > top) top = team[t][key][n];
+      return top;
+    }
+    // [value as single items, value with sets] of a museum set group
+    function groupValue(team, g, x) {
+      var single = 0, bundled = best('set', team, x);
+      for (var k = 0; k < g.parts.length; k++) {
+        single += best('full', team, g.parts[k]);
+        if (bundled) bundled += best('rest', team, g.parts[k]);
+      }
+      return [single, bundled];
+    }
+    function total(team) {
+      var sum = 0, n;
+      for (n = 0; n < lot.length; n++) sum += best('full', team, n);
+      for (n = 0; n < groups.length; n++) {
+        var v = groupValue(team, groups[n], n);
+        if (v[1] > v[0]) sum += v[1] - v[0];
+      }
+      return sum;
+    }
+
+    // Turns a team into trades: buyer -> lines
+    function plan(team) {
+      var lines = new Map(), sold = {};
+      var give = function (key, n, line) {
+        var top = best(key, team, n);
+        if (!top) return;
+        // on equal prices prefer someone who is already part of the plan
+        var equal = team.filter(function (b) { return b[key][n] === top; });
+        var b = equal.filter(function (e) { return lines.has(e); })[0] || equal[0];
+        if (!lines.has(b)) lines.set(b, []);
+        line.value = top;
+        lines.get(b).push(line);
+      };
+      var item = function (key, n, qty) {
+        if (!qty) return;
+        if (best(key, team, n)) sold[lot[n].id] = true;
+        give(key, n, { name: lot[n].name, qty: qty, cost: lot[n].cost, mv: lot[n].mv });
+      };
+      var asSet = {};
+      groups.forEach(function (g, x) {
+        var v = groupValue(team, g, x);
+        if (v[1] <= v[0]) return;
+        give('set', x, { name: SET_INFO[g.id][0], qty: g.qty, cost: g.cost, mv: g.parts.reduce(function (a, n) { return a + lot[n].mv; }, 0) });
+        g.parts.forEach(function (n) { asSet[n] = true; sold[lot[n].id] = true; });
+      });
+      lot.forEach(function (i, n) { if (asSet[n]) item('rest', n, rest[n]); else item('full', n, i.qty); });
+      var trades = Array.from(lines, function (e) {
+        return { buyer: e[0], lines: e[1], value: e[1].reduce(function (a, l) { return a + l.value; }, 0) };
+      }).sort(function (a, b) { return b.value - a.value; });
+      return {
+        trades: trades, value: trades.reduce(function (a, t) { return a + t.value; }, 0),
+        unsold: lot.filter(function (i) { return !sold[i.id]; })
+      };
+    }
+
+    // Buyers worth combining: the strongest overall and the strongest for each item
+    function pool(size) {
+      var chosen = new Set(all.slice(0, size >> 1));
+      lot.forEach(function (i, n) {
+        all.slice().sort(function (a, b) { return b.full[n] - a.full[n]; }).slice(0, 3).forEach(function (b) { if (chosen.size < size) chosen.add(b); });
+      });
+      all.forEach(function (b) { if (b.set.some(Boolean)) chosen.add(b); });
+      return Array.from(chosen);
+    }
+
+    var found = [];
+    if (all.length) found.push(plan([all[0]]));
+    [2, 3].forEach(function (count) {
+      if (all.length < count) return;
+      var p = pool(count === 2 ? 150 : 60), top = 0, team = null;
+      for (var a = 0; a < p.length; a++) for (var b = a + 1; b < p.length; b++) {
+        if (count === 2) {
+          var v2 = total([p[a], p[b]]);
+          if (v2 > top) { top = v2; team = [p[a], p[b]]; }
+        } else for (var c = b + 1; c < p.length; c++) {
+          var v3 = total([p[a], p[b], p[c]]);
+          if (v3 > top) { top = v3; team = [p[a], p[b], p[c]]; }
+        }
+      }
+      if (team) found.push(plan(team));
+    });
+    if (all.length > 3) found.push(plan(all));
+
+    // Keep a plan only if its additional trades bring more money
+    var plans = [];
+    found.forEach(function (p) {
+      var last = plans[plans.length - 1];
+      if (p.value && (!last || (p.value > last.value && p.trades.length > last.trades.length))) plans.push(p);
+      else if (last && p.value > last.value) plans[plans.length - 1] = p;
+    });
+    var gain = parseAmount(S.sell.minGain) || 0, pick = 0;
+    var score = function (p) { return p.value - gain * (p.trades.length - 1); };
+    plans.forEach(function (p, n) { if (score(p) > score(plans[pick])) pick = n; });
+    return { plans: plans, pick: pick, buyers: all };
+  }
+
+  // Buyers whose full pricelist is worth loading
+  function candidates(data) {
+    var res = makePlans(data), ids = [];
+    var add = function (b) { if (ids.indexOf(b.id) < 0 && ids.length < LOT_LISTS) ids.push(b.id); };
+    res.buyers.slice(0, 2).forEach(add);
+    res.plans.slice(0, 3).forEach(function (p) { p.trades.forEach(function (t) { add(t.buyer); }); });
+    res.buyers.forEach(add);
+    return ids;
+  }
+
+  // Profit of some lines, for the items with a known purchase price
+  function profit(lines) {
+    var known = lines.filter(function (l) { return l.cost; });
+    return {
+      value: known.length ? known.reduce(function (a, l) { return a + l.value - l.cost * l.qty; }, 0) : null,
+      missing: lines.length - known.length
+    };
+  }
+
   var SORTS = {
     pctDesc: ['Buy % high to low', 'pct', -1],
     pctAsc: ['Buy % low to high', 'pct', 1],
@@ -789,6 +1103,17 @@
     '.nm small{display:block;color:var(--mute);font-size:12px}',
     '.good{color:var(--good)}.bad{color:var(--bad)}',
     '.p{font-weight:700}',
+    '.plans{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px;margin:10px 0}',
+    '.plan{text-align:left;padding:10px 12px;border:1px solid var(--line);border-radius:6px;background:var(--panel);display:flex;flex-direction:column;gap:2px}',
+    '.plan[aria-pressed=true]{border-color:var(--acc);box-shadow:inset 0 0 0 1px var(--acc)}',
+    '.plan span,.plan small{font-size:12px;color:var(--mute)}.plan em{font-style:normal;color:var(--good)}.plan b{font-size:16px}',
+    '.buyer{border:1px solid var(--line);border-radius:6px;padding:10px 12px;margin-top:10px}',
+    '.btop{display:flex;justify-content:space-between;gap:12px;padding-bottom:6px}.btop small{color:var(--mute)}',
+    '.line{display:flex;justify-content:space-between;gap:12px;padding:6px 0;border-top:1px solid #2c3033;font-variant-numeric:tabular-nums}',
+    '.line small{display:block;font-size:12px;color:var(--mute)}.line small.good{color:var(--good)}.line small.bad{color:var(--bad)}.line .n{text-align:right;flex:none;max-width:55%}',
+    '#sellres>h3{margin-top:20px}',
+    '.buyer .bar{margin-top:8px}a.btn{display:inline-flex;align-items:center;color:var(--text);text-decoration:none}',
+    '.link{border:0;background:none;padding:4px;color:var(--acc);text-decoration:underline}',
     '#xcode,#icode{min-height:96px;font-size:14px;overflow-wrap:anywhere}',
     '.empty{padding:28px 0;color:var(--mute);text-align:center}',
     '.more{width:100%;margin-top:12px}',
@@ -836,7 +1161,7 @@
   var panel = shadow.querySelector('.panel');
   function $(sel) { return panel.querySelector(sel); }
 
-  var TABS = [['list', 'Compare'], ['saved', 'Saved'], ['own', 'My list'], ['settings', 'Settings']];
+  var TABS = [['list', 'Compare'], ['sell', 'Sell'], ['saved', 'Saved'], ['own', 'My list'], ['settings', 'Settings']];
 
   // Rebuilding the view removes the focused element. Put the focus and cursor back afterwards.
   function keepFocus(rebuild) {
@@ -874,16 +1199,21 @@
       '<div class="tabs" role="tablist">' + TABS.map(function (t) {
         return '<button role="tab" data-a="tab" data-v="' + t[0] + '" aria-selected="' + (S.tab === t[0]) + '">' + t[1] + '</button>';
       }).join('') + '</div><div class="body">' +
-      { list: viewList, saved: viewSaved, own: viewOwn, settings: viewSettings, info: viewInfo }[S.tab]() + '</div>';
+      { list: viewList, saved: viewSaved, own: viewOwn, settings: viewSettings, info: viewInfo, sell: viewSell }[S.tab]() + '</div>';
     Object.keys(typed).forEach(function (id) { if ($('#' + id)) $('#' + id).value = typed[id]; });
     if (S.tab === 'list') rebuildRows();
     $('.body').scrollTop = scroll;
   }
 
   function msgHtml() {
-    var text = S.busy ? 'Loading data …' : S.msg && S.msg.text;
+    var text = S.busy ? S.busyText || 'Loading data …' : S.msg && S.msg.text;
     if (!text) return '';
     return '<div class="msg ' + (S.busy ? 'ok' : S.msg.type) + '" role="status">' + esc(text) + '</div>';
+  }
+  function progress(text) {
+    S.busyText = text;
+    var box = $('.msg[role=status]');
+    if (box) box.textContent = text;
   }
 
   function star(on, action, id, what) {
@@ -1006,6 +1336,63 @@
       (removeAction ? '<button class="icon" data-a="' + removeAction + '" data-v="' + esc(e.id) + '" aria-label="' + esc(label(e.id)) + ': remove">✕</button>' : '') + '</div>';
   }
 
+  function viewSell() {
+    return '<h3>Find the best buyers</h3><p>Enter the items you want to sell, one per line. The script looks up active buyers on TornW3B and bundles your items into as few trades as make sense.</p>' +
+      '<textarea id="lot" style="min-height:130px" aria-label="Items to sell" spellcheck="false" placeholder="Panda Plushie 40&#10;25x Xanax&#10;Peony 60 @ 54,500&#10;Plushie Set 10">' + esc(S.sell.text) + '</textarea>' +
+      '<p class="sub" style="margin-top:6px">Add @ and a price if you want to use what you paid per item. Otherwise your prices from My list are used to work out the profit.</p>' +
+      '<div class="row2"><label class="f">Extra trade must add<input id="gain" type="text"' + (badGain() ? ' aria-invalid="true"' : '') + ' value="' + esc(S.sell.minGain) + '"></label>' +
+      '<label class="check"><input type="checkbox" data-c="skipLoss"' + (S.sell.skipLoss ? ' checked' : '') + '>Never sell below my price</label></div>' +
+      '<div class="bar" style="margin-top:10px"><button class="btn main" data-a="findBuyers"' + (S.busy ? ' disabled' : '') + '>Find buyers</button>' +
+      (S.busy ? '<button class="btn" data-a="cancelSell">Cancel</button>' : '') + '</div>' + msgHtml() + '<div id="sellres">' + (S.busy ? '' : sellResult()) + '</div>';
+  }
+  function badGain() { return !!S.sell.minGain.trim() && parseAmount(S.sell.minGain) === null; }
+  function renderSell() { keepFocus(function () { if ($('#sellres') && !S.busy) $('#sellres').innerHTML = sellResult(); }); }
+
+  function profitHtml(p) {
+    if (p.value === null) return '';
+    return '<b class="' + (p.value < 0 ? 'bad' : 'good') + '">' + signed(p.value) + '</b> profit' + (p.missing ? ' (without ' + p.missing + (p.missing === 1 ? ' item' : ' items') + ' that have no price of yours)' : '');
+  }
+
+  function sellResult() {
+    var data = S.sellData;
+    if (!data) return '';
+    var res = makePlans(data), skipped = S.skipped.length;
+    var html = '<h3>Suggestions</h3><p class="sub">Prices ' + ago(data.t) + ' from TornW3B' + (data.text !== S.sell.text ? '. <span class="bad">Your entries have changed since then, search again to update.</span>' : '') +
+      (skipped ? ' · ' + skipped + (skipped === 1 ? ' buyer' : ' buyers') + ' skipped <button class="link" data-a="unskip">Undo</button>' : '') + '</p>';
+    if (!res.plans.length) return html + '<p class="empty">No active buyer pays ' + (S.sell.skipLoss ? 'your price or more' : 'for these items') + ' right now.</p>' + unsoldHtml(data, data.lot, res.buyers);
+    var pick = S.sellPick >= 0 && S.sellPick < res.plans.length ? S.sellPick : res.pick;
+    html += '<div class="plans" role="group" aria-label="Suggestions">' + res.plans.map(function (p, n) {
+      var count = p.trades.length;
+      return '<button class="plan" data-a="plan" data-v="' + n + '" aria-pressed="' + (n === pick) + '"><span>' + count + (count === 1 ? ' trade' : ' trades') + (n === res.pick ? ' · <em>recommended</em>' : '') + '</span><b>' + money(p.value) + '</b><small>' +
+        (n ? '+' + money(p.value - res.plans[n - 1].value) + ' more' : 'one buyer') + (p.unsold.length ? ', ' + p.unsold.length + ' unsold' : '') + '</small></button>';
+    }).join('') + '</div>';
+    var plan = res.plans[pick];
+    var sum = profitHtml(profit([].concat.apply([], plan.trades.map(function (t) { return t.lines; }))));
+    if (sum) html += '<p>' + sum + '</p>';
+    html += plan.trades.map(function (t) {
+      var b = t.buyer, p = profitHtml(profit(t.lines));
+      return '<section class="buyer"><div class="btop"><div><b>' + esc(b.name || 'Player ' + b.id) + '</b> <small>[' + esc(b.id) + '] · rating ' + (b.rating > 0 ? '+' : '') + esc(b.rating) + (b.action ? ' · active ' + ago(b.action * 1000) : '') + '</small></div><b>' + money(t.value) + '</b></div>' +
+        t.lines.map(function (l) {
+          var each = l.value / l.qty, gain = l.cost ? l.value - l.cost * l.qty : null;
+          return '<div class="line"><div>' + l.qty.toLocaleString('en-US') + ' × ' + esc(l.name) + '<small>' + money(each) + ' each' + (l.mv ? ' · ' + pct(each / l.mv * 100) + ' of market value' : '') + '</small></div>' +
+            '<div class="n">' + money(l.value) + (gain !== null ? '<small class="' + (gain < 0 ? 'bad' : 'good') + '">' + signed(gain) + '</small>' : '') + '</div></div>';
+        }).join('') + (p && plan.trades.length > 1 && t.lines.length > 1 ? '<p class="sub">' + p + '</p>' : '') +
+        '<div class="bar"><a class="btn" href="https://www.torn.com/profiles.php?XID=' + esc(b.id) + '" target="_blank" rel="noopener">Torn profile</a>' +
+        '<button class="btn" data-a="open" data-v="' + esc(b.id) + '">Pricelist</button><button class="btn" data-a="skipBuyer" data-v="' + esc(b.id) + '">Skip this buyer</button></div></section>';
+    }).join('');
+    return html + unsoldHtml(data, plan.unsold, res.buyers) +
+      '<p class="sub" style="margin-top:14px">Buyers may limit quantities or run out of money. Agree on items and prices before you trade.</p>';
+  }
+
+  function unsoldHtml(data, items, all) {
+    if (!items.length) return '';
+    return '<h3>Not sold in this suggestion</h3>' + items.map(function (i) {
+      var top = all.reduce(function (a, b) { var p = b.price[i.id]; return Math.max(a, p ? (p[1] && p[2] && i.qty >= p[1] ? p[2] : p[0]) : 0); }, 0);
+      var why = !data.offers[i.id] ? 'not checked' : !top ? 'no active buyer found' : S.sell.skipLoss && i.cost > top ? 'best offer ' + money(top) + ', your price ' + money(i.cost) : 'other buyers pay up to ' + money(top);
+      return '<div class="line"><div>' + i.qty.toLocaleString('en-US') + ' × ' + esc(i.name) + '</div><div class="n"><small>' + why + '</small></div></div>';
+    }).join('');
+  }
+
   function viewSaved() {
     return (S.transfer ? '' : msgHtml()) + '<h3>Favourites</h3>' +
       (S.favs.length ? S.favs.map(function (e) { return entry(e, ''); }).join('') : '<p class="sub">Tap the star on a pricelist to keep it here.</p>') +
@@ -1054,8 +1441,8 @@
     var status = own ? 'Your own key is saved (ends in ' + esc(own.slice(-3)) + ').' : getKey() ? 'The key from Torn PDA is being used.' : 'No key saved. ' + (S.source === 'torn' ? 'Torn as the source of market values needs one.' : 'The script works without one. A key adds item categories and player names.');
     var block = activeBlock(getKey());
     var tos = [
-      ['Data storage', 'Only locally on this device: settings, your API key, your own prices, history, recent searches, favourites and cached prices'],
-      ['Data sharing', 'None. TornW3B (weav3r.dev) receives requests for market values and for the player ID of a pricelist, never your key.'],
+      ['Data storage', 'Only locally on this device: settings, your API key, your own prices, items you want to sell, history, recent searches, favourites and cached prices'],
+      ['Data sharing', 'None. TornW3B (weav3r.dev) receives requests for market values, for buyers of the items you search and for the player ID of a pricelist, never your key or quantities.'],
       ['Purpose of use', 'Fetch item categories and market values, show player names for pricelists, detect your own player ID'],
       ['Key storage and sharing', 'Only locally on this device, sent exclusively to api.torn.com'],
       ['Key access level', 'Public (torn: items, user: basic)']
@@ -1088,7 +1475,12 @@
 
   var ACTIONS = {
     close: function () { S.open = false; render(); fab.focus(); },
-    tab: function (v) { S.tab = v; S.msg = null; S.transfer = ''; render(); },
+    tab: function (v) { S.tab = v; S.msg = null; S.transfer = ''; store.set('sellTab', v === 'sell'); render(); },
+    findBuyers: function () { store.set('sell', S.sell); searchBuyers(); },
+    cancelSell: function () { S.cancel = true; progress('Cancelling …'); },
+    plan: function (v) { S.sellPick = Number(v); renderSell(); },
+    skipBuyer: function (v) { S.skipped = S.skipped.concat(Number(v)); S.sellPick = -1; renderSell(); },
+    unskip: function () { S.skipped = []; S.sellPick = -1; renderSell(); },
     info: function () {
       if (S.tab === 'info') S.tab = S.back;
       else { S.back = S.tab; S.tab = 'info'; }
@@ -1207,6 +1599,13 @@
   panel.addEventListener('input', function (e) {
     var el = e.target;
     if (el.id === 'otext') S.draft = el.value;
+    if (el.id === 'lot' || el.id === 'gain') {
+      if (el.id === 'lot') S.sell.text = el.value;
+      else { S.sell.minGain = el.value; S.sellPick = -1; el.setAttribute('aria-invalid', badGain()); }
+      clearTimeout(typing);
+      typing = setTimeout(function () { store.set('sell', S.sell); renderSell(); }, 250);
+      return;
+    }
     var key = el.id === 'q' ? 'q' : el.tagName === 'INPUT' ? el.dataset.k : null;
     if (!key) return;
     S.filter[key] = el.value;
@@ -1225,6 +1624,8 @@
       S.filter[el.dataset.k] = el.value; saveFilter(); renderRows();
     } else if (el.dataset.c === 'fav') {
       S.filter.fav = el.checked; saveFilter(); renderRows();
+    } else if (el.dataset.c === 'skipLoss') {
+      S.sell.skipLoss = el.checked; S.sellPick = -1; store.set('sell', S.sell); renderSell();
     } else if (el.dataset.c === 'setSum') {
       S.setSum = el.checked; store.set('setSum', S.setSum); marketMap = null; render();
     } else if (el.dataset.c === 'pda') {

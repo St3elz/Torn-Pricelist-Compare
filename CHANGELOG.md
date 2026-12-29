@@ -2,6 +2,13 @@
 
 All notable changes to Torn Pricelist Compare.
 
+## 1.5.0 (2026-12-29)
+
+- Added a **Sell** tab that finds active buyers for a list of items on TornW3B
+- Added suggestions for one, two, three or more trades, with a minimum amount an extra trade has to bring
+- Added profit based on your own prices or on what you paid per item
+- Bulk prices and prices for complete museum sets are included for the best buyers
+
 ## 1.4.2 (2026-12-28)
 
 - Changed: the saved copy of a pricelist is only removed when TornW3B answers that the pricelist was not found for this user. After other errors, including general 404 pages and empty answers, the copy stays available with a notice about its age

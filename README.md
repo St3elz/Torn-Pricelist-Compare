@@ -8,6 +8,7 @@ A userscript for [Torn](https://www.torn.com) traders. Load any public [TornW3B]
 - **Compare with your own list**, either from TornW3B or typed in by hand
 - **Choose what the percentage is based on**: market value, bazaar average or lowest bazaar price
 - **Favourites and history** for pricelists, plus favourite items and recent searches
+- **Find the best buyers** for a mixed lot, bundled into as few trades as make sense
 - **Export and import** to use the same history and favourites on another device
 - **Filters** for name, category, buy %, minimum value and who pays more
 - **No API key required.** A Public key adds item categories and player names
@@ -83,7 +84,30 @@ Open **My list** and pick a source:
 
 Your percentages always refer to the market value, even while bazaar prices are displayed.
 
-### 4. Settings
+### 4. Find the best buyers
+
+The **Sell** tab looks for active buyers on TornW3B and suggests how to split your items between them.
+
+1. Enter the items you want to sell, one per line, for example `Panda Plushie 40` or `25x Xanax`. `Plushie Set 10` stands for ten of each plushie in the set.
+2. Tap **Find buyers**.
+3. Pick a suggestion. **1 trade** is the best single buyer. The others split the lot between two, three or more buyers if that brings more money.
+4. Open the buyer's Torn profile and start the trade yourself.
+
+![Sell tab with three suggestions](images/08-sell.png)
+
+| Setting | What it does |
+| --- | --- |
+| **Extra trade must add** | Decides which suggestion is recommended. With `20k`, another trade is only recommended if it brings at least $20,000 more |
+| **Never sell below my price** | Leaves out offers below your own price. Items without a good enough offer are listed as not sold |
+| **Skip this buyer** | Works out the suggestions again without this buyer |
+
+The profit is based on your prices from **My list**. If you paid something else, add it after an `@`, for example `Peony 60 @ 54,500`.
+
+The script counts bulk prices and prices for complete museum sets, as far as the best buyers list them. A search covers up to 30 different items and sends one request per item, plus up to six for pricelists. Above 20 requests it waits for the next free slot, so a full set of flowers and plushies takes a little over a minute. You can cancel at any time and keep what was found.
+
+TornW3B only returns buyers who were active recently. Buyers may still limit quantities or run out of money, so agree on items and prices before you trade.
+
+### 5. Settings
 
 Choose where market values come from and add an optional API key.
 
@@ -127,8 +151,8 @@ On small screens the filters are tucked behind the **Filter** button.
 
 | | |
 | --- | --- |
-| **Data storage** | Only locally on your device: settings, your API key, your own prices, history, recent searches, favourites and cached prices |
-| **Data sharing** | None. TornW3B receives requests for market values and for the player ID of a pricelist, never your key |
+| **Data storage** | Only locally on your device: settings, your API key, your own prices, items you want to sell, history, recent searches, favourites and cached prices |
+| **Data sharing** | None. TornW3B receives requests for market values, for buyers of the items you search and for the player ID of a pricelist, never your key or quantities |
 | **Purpose of use** | Fetch item categories and market values, show player names, detect your own player ID |
 | **Key storage and sharing** | Only locally on your device, sent exclusively to api.torn.com |
 | **Key access level** | Public (`torn: items`, `user: basic`) |
@@ -140,7 +164,7 @@ TornW3B has its own [Terms of Service](https://weav3r.dev/terms-of-service) and 
 The script was written with [Torn's rules](https://www.torn.com/rules.php) in mind:
 
 - It only uses data from the Torn API and the public TornW3B API. It makes no non-API requests to Torn and does not scrape pages.
-- Requests only start when you trigger them. There is no background polling, and the script limits itself to 20 requests per minute.
+- Requests only start when you trigger them. A buyer search sends several requests one after the other after a single tap. There is no background polling, and the script limits itself to 20 requests per minute.
 - It performs no in-game actions. Nothing is bought, sold, clicked or filled in for you.
 
 ## Troubleshooting
@@ -157,7 +181,7 @@ The script was written with [Torn's rules](https://www.torn.com/rules.php) in mi
 
 ## Limitations
 
-- Bulk prices are shown below the item name but are not used for percentages or the comparison.
+- In the Compare tab, bulk prices are shown below the item name but are not used for percentages or the comparison. The Sell tab does use them.
 - Loyalty bonuses that some traders offer on TornW3B are not included.
 - Amounts are whole dollars. `830.50` is read as `830`.
 
