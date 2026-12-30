@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Torn Pricelist Compare
 // @namespace    torn-pricelist-compare
-// @version      1.6.0
+// @version      1.7.0
 // @description  Compares public TornW3B pricelists with Torn market values (buy price in %) and with your own pricelist. Desktop and Torn PDA.
 // @author       St3elz
 // @license      MIT
@@ -27,7 +27,7 @@
  *   or filled in automatically. Only the address of the current page is read, to
  *   suggest the player ID when a profile is open.
  * - Every request is triggered by a click. There is no background polling.
- * - The API key (Public access is enough) stays local and is sent only to api.torn.com.
+ * - The API key (Public access, Minimal for your item stock) stays local and is sent only to api.torn.com.
  */
 
 (function () {
@@ -40,9 +40,10 @@
   // ---------------------------------------------------------------- Constants
 
   var NAME = 'Torn Pricelist Compare';
-  var VERSION = '1.6.0';       // keep in sync with @version
+  var VERSION = '1.7.0';       // keep in sync with @version
   var AUTHOR = 'St3elz';
   var CHANGELOG = [
+    ['1.7.0', ['Sell tab: shows how many of each item you own and fills in the quantity']],
     ['1.6.0', ['Sell tab: pick items from a search instead of typing a list', 'Start a trade directly from a suggestion']],
     ['1.5.0', ['New Sell tab: finds the best buyers for your items and bundles them into few trades']],
     ['1.4.2', ['Saved copies are only removed when TornW3B confirms that the pricelist no longer exists']],
@@ -78,6 +79,9 @@
   var PAGE = 100;
   var MAX_LOT = 30;            // different items per buyer search, one request each
   var OFFERS_TTL = 5 * MIN;    // reuse offers of a search that is repeated or continued
+  var STOCK_TTL = 15 * MIN;    // Torn renews the inventory of a category every 15 minutes
+  var STOCK_CATS = ['Alcohol', 'Artifact', 'Book', 'Booster', 'Candy', 'Car', 'Clothing', 'Collectible', 'Defensive', 'Drug', 'Energy Drink', 'Enhancer', 'Flower',
+    'Jewelry', 'Material', 'Medical', 'Melee', 'Other', 'Plushie', 'Primary', 'Secondary', 'Special', 'Supply Pack', 'Temporary', 'Tool'];
   var LOT_LISTS = 6;           // full pricelists to load for bulk, set and missing prices
 
   // Torn PDA replaces this placeholder with the key from the app.
@@ -140,6 +144,10 @@
     terms: store.get('terms', []),
     // items: [{id, name, qty, paid}], paid is free text; text is the typed list of version 1.5.0
     sell: Object.assign({ items: [], text: '', minGain: '20k', skipLoss: true }, store.get('sell', {})),
+    // Own inventory by category: {name: {t: loaded, at: time of Torn's data, n: {itemId: amount}}}
+    stock: store.get('stock', {}),
+    stockBusy: false,
+    stockError: '',
     pick: '',                                    // item search on the Sell tab
     hi: 0,                                       // highlighted search result
     paste: false,
@@ -321,7 +329,7 @@
     return TORN_ERRORS[b.code] + (min ? ' You can try again in ' + min + (min === 1 ? ' minute.' : ' minutes.') : '');
   }
 
-  async function tornApi(path) {
+  async function tornApi(path, optional) {
     var key = getKey();
     if (!key) throw new Error(isPdaKey() ? 'Allow the key from Torn PDA under Settings first, or enter your own.' : TORN_ERRORS[1]);
     var blocked = activeBlock(key);
@@ -333,6 +341,8 @@
     try { data = JSON.parse(res.text); } catch (e) { throw new Error('The Torn API returned an unreadable response (status ' + res.status + ').'); }
     if (data && data.error) {
       var code = data.error.code;
+      // A key with too little access for an extra stays usable for everything else
+      if (code === 16 && optional) { var low = new Error(TORN_ERRORS[16]); low.lowAccess = true; throw low; }
       if (BLOCKS[code]) {
         var b = { code: code, until: BLOCKS[code][0] ? Date.now() + BLOCKS[code][0] * MIN : 0, key: BLOCKS[code][1] ? key : '' };
         store.set('block', b);
@@ -346,12 +356,36 @@
   async function fetchMarket() {
     var data = await tornApi('torn/items');
     var rows = (Array.isArray(data.items) ? data.items : []).map(function (i) {
-      return [Number(i.id), String(i.name), String(i.type || 'Other'), Number(i.value && i.value.market_price) || 0];
+      return [Number(i.id), String(i.name), String(i.type || 'Other'), Number(i.value && i.value.market_price) || 0, stockCategory(i)];
     });
     if (!rows.length) throw new Error('The Torn API returned no items.');
     S.market = { t: Date.now(), rows: rows };
     marketMap = null;
     store.set('market', S.market);
+  }
+
+  // The inventory uses other categories than the item list for weapons and armor
+  function stockCategory(i) {
+    var cat = i.type === 'Weapon' ? i.details && i.details.category : i.type === 'Armor' ? 'Defensive' : i.type;
+    return STOCK_CATS.indexOf(cat) >= 0 ? cat : '';
+  }
+
+  async function fetchStock(cat) {
+    var amounts = {}, at = 0, offset = 0;
+    for (var page = 0; page < 10; page++) {
+      // The timestamp only skips the 30 second cache for identical requests
+      var data = await tornApi('user/inventory?cat=' + encodeURIComponent(cat) + '&limit=250&offset=' + offset + '&timestamp=' + Math.floor(Date.now() / 1000), true);
+      var inv = data.inventory || {}, rows = Array.isArray(inv.items) ? inv.items : [];
+      rows.forEach(function (i) {
+        if (i.equipped || i.faction_owned) return; // cannot be traded
+        amounts[Number(i.id)] = (amounts[Number(i.id)] || 0) + (Number(i.amount) || 0);
+      });
+      at = Number(inv.timestamp) * 1000 || at;
+      offset += rows.length;
+      if (!rows.length || !(data._metadata && data._metadata.links && data._metadata.links.next)) break;
+    }
+    S.stock[cat] = { t: Date.now(), at: at || Date.now(), n: amounts };
+    store.set('stock', S.stock);
   }
 
   async function fetchPlayer(id) {
@@ -777,8 +811,82 @@
   // Adds an item or raises the quantity of one that is already listed
   function addToLot(id, qty, paid) {
     var m = getMarketMap().get(id), e = S.sell.items.filter(function (x) { return x.id === id; })[0];
-    if (e) { e.qty += qty; if (paid) e.paid = paid; return; }
-    if (m) S.sell.items.push({ id: id, name: m.name, qty: qty, paid: paid || '' });
+    if (e) { e.qty = followsStock(e) ? qty : e.qty + qty; e.auto = false; if (paid) e.paid = paid; return; }
+    if (m) S.sell.items.push({ id: id, name: m.name, qty: qty, paid: paid || '', auto: !qty });
+  }
+
+  // ------------------------------------------------------------------ Own stock
+
+  // null = nobody asked yet. Reading the inventory is a use of the key of its own.
+  function stockState() {
+    if (!getKey()) return 'nokey';
+    if (store.get('stockLow', '') === getKey()) return 'low';
+    var ok = store.get('stockOk', null);
+    return ok === null ? 'ask' : ok ? 'on' : 'off';
+  }
+  function allowStock() { if (store.get('stockOk', null) === null) store.set('stockOk', true); }
+  function clearStock() { S.stock = {}; S.stockError = ''; store.set('stock', {}); store.set('stockLow', ''); }
+
+  function categoryOf(id) {
+    if (SETS[id]) return SET_INFO[id][1];
+    var row = ((S.market && S.market.rows) || []).filter(function (x) { return x[0] === id; })[0];
+    if (!row) return '';
+    return row[4] !== undefined ? row[4] : STOCK_CATS.indexOf(row[2]) >= 0 ? row[2] : '';
+  }
+
+  // Number of an item in the inventory, null = unknown
+  function stockOf(id) {
+    if (stockState() !== 'on') return null;
+    var s = S.stock[categoryOf(id)];
+    if (!s) return null;
+    if (SETS[id]) return Math.min.apply(null, SETS[id].map(function (part) { return s.n[part] || 0; }));
+    return s.n[id] || 0;
+  }
+
+  // What is left for one entry after the other entries for the same items (set and single item)
+  function stockFor(e) {
+    if (stockOf(e.id) === null) return null;
+    var free = function (id) {
+      var used = 0;
+      S.sell.items.forEach(function (x) { if (x !== e && x.qty && (SETS[x.id] ? SETS[x.id].indexOf(id) >= 0 : x.id === id)) used += x.qty; });
+      return Math.max(0, stockOf(id) - used);
+    };
+    return SETS[e.id] ? Math.min.apply(null, SETS[e.id].map(free)) : free(e.id);
+  }
+
+  // Entries follow the stock until the quantity is changed by hand
+  function followsStock(e) { return e.auto === true || (e.auto === undefined && !e.qty); }
+  function fillStock() {
+    var open = S.sell.items.filter(function (e) { return followsStock(e) && stockOf(e.id) !== null; });
+    open.forEach(function (e) { e.qty = 0; e.auto = true; });
+    // Sets first, single items get what is left
+    open.sort(function (a, b) { return (SETS[b.id] ? 1 : 0) - (SETS[a.id] ? 1 : 0); }).forEach(function (e) { e.qty = stockFor(e); });
+  }
+
+  // One request per category. Only runs after an item was added or on Refresh stock.
+  async function loadStock(force) {
+    if (stockState() !== 'on' || !S.sell.items.length) { renderLot(); return; }
+    if (S.stockBusy) { S.stockAgain = true; return; }
+    S.stockBusy = true; S.stockError = '';
+    var saved = store.get('stock', {}); // another tab may have newer numbers
+    Object.keys(saved).forEach(function (c) { if (!S.stock[c] || saved[c].t > S.stock[c].t) S.stock[c] = saved[c]; });
+    renderLot();
+    try {
+      if (!S.market || S.sell.items.some(function (e) { return e.id > 0 && !categoryOf(e.id); }) && S.market.rows[0].length < 5) await fetchMarket();
+      var cats = S.sell.items.map(function (e) { return categoryOf(e.id); }).filter(function (c, n, all) { return c && all.indexOf(c) === n; });
+      for (var n = 0; n < cats.length; n++) {
+        var s = S.stock[cats[n]], now = Date.now();
+        if (s && (force ? now - s.t < COOLDOWN : now - s.at < STOCK_TTL || now - s.t < MIN)) continue;
+        await fetchStock(cats[n]);
+        fillStock(); renderLot();
+      }
+    } catch (e) {
+      if (e.lowAccess) store.set('stockLow', getKey());
+      else S.stockError = 'Your stock could not be loaded. ' + e.message;
+    }
+    S.stockBusy = false;
+    fillStock(); renderLot();
+    if (S.stockAgain) { S.stockAgain = false; loadStock(false); }
   }
 
   // Search results: names that start with the text first, then words that do, then the rest
@@ -1160,6 +1268,7 @@
     '.step{display:flex}.step button{width:42px;min-height:40px;border:1px solid var(--line);background:var(--panel);font-size:18px;padding:0;flex:none}.step button:first-child{border-radius:6px 0 0 6px}.step button:last-child{border-radius:0 6px 6px 0}.step button:disabled{color:#5f676d;cursor:default}',
     '.step input{border-radius:0!important;border-left:0!important;border-right:0!important;text-align:center;padding:8px 4px!important}',
     '.paid{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--mute)}.paid span{white-space:nowrap}.paid input{color:var(--text)}',
+    '.stockbar{justify-content:space-between;margin-top:12px}.stk{padding:0;font-size:12px}.stk.bad{color:var(--bad)}.lot .nm button{min-height:24px}',
     '.lotsum{justify-content:space-between;margin-top:6px}',
     '.plans{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px;margin:10px 0}',
     '.plan{text-align:left;padding:10px 12px;border:1px solid var(--line);border-radius:6px;background:var(--panel);display:flex;flex-direction:column;gap:2px}',
@@ -1201,7 +1310,7 @@
     '.r .n::before{content:attr(data-l);display:block;color:var(--mute);font-size:11px;font-weight:400}',
     '.t.cmp .icon{grid-row:1/4}',
     '.sellbar{bottom:-32px}',
-    '.lot{grid-template-columns:minmax(0,1fr) auto}.lot .nm{grid-column:1}.lot .icon{grid-column:2;grid-row:1;justify-self:end}.lot .step{grid-row:2;grid-column:1;width:148px}.lot .paid{grid-row:2;grid-column:2;width:min(46vw,190px)}',
+    '.lot{grid-template-columns:minmax(0,1fr) auto}.lot .nm{grid-column:1/-1;grid-row:1;padding-right:40px}.lot .icon{grid-column:2;grid-row:1;justify-self:end}.lot .step{grid-row:2;grid-column:1;width:148px}.lot .paid{grid-row:2;grid-column:2;width:min(46vw,190px)}',
     '}'
   ].join('\n');
 
@@ -1290,7 +1399,7 @@
 
   function pdaNotice() {
     if (!pdaUndecided()) return '';
-    return '<div class="msg">Torn PDA offers its API key to this script. It adds item categories and player names, stays on this device and is sent only to api.torn.com. The script also works without it.' +
+    return '<div class="msg">Torn PDA offers its API key to this script. It adds item categories, player names and the number of items you own, stays on this device and is sent only to api.torn.com. The script also works without it.' +
       '<div class="bar"><button class="btn main" data-a="pdaYes">Use the key</button><button class="btn" data-a="pdaNo">Continue without</button><button class="btn" data-a="tab" data-v="settings">Details</button></div></div>';
   }
 
@@ -1433,6 +1542,26 @@
     if (on) input.setAttribute('aria-activedescendant', 'hit' + S.hi); else input.removeAttribute('aria-activedescendant');
   }
 
+  function stockHtml(e) {
+    if (stockState() !== 'on') return '';
+    var n = stockFor(e);
+    if (n === null) return S.stockBusy ? ' · loading stock …' : categoryOf(e.id) ? '' : ' · stock not available';
+    return ' · <button class="link stk' + (e.qty > n ? ' bad' : '') + '" data-a="useStock" data-v="' + e.id + '" title="Use this quantity">' + (e.qty > n ? 'only ' : '') + n.toLocaleString('en-US') + ' in stock</button>';
+  }
+
+  // Line above the items: question, problem or age of the stock
+  function stockBar() {
+    var state = stockState(), btn = function (a, text, main) { return '<button class="btn' + (main ? ' main' : '') + '" data-a="' + a + '">' + text + '</button>'; };
+    if (state === 'ask') return '<div class="msg">Show how many of each item you own and fill in the quantity? The script then uses your API key to read your inventory. The numbers stay on this device.<div class="bar">' + btn('stockYes', 'Show my stock', true) + btn('stockNo', 'No, thanks') + '</div></div>';
+    if (state === 'low') return '<div class="msg">Your stock cannot be shown because this API key has too little access. It needs Minimal Access or higher.<div class="bar">' + btn('stockRetry', 'Try again') + '<button class="btn" data-a="tab" data-v="settings">Settings</button></div></div>';
+    if (state === 'nokey') return '<p class="sub" style="margin-top:10px">Add a Torn API key with Minimal Access under <button class="link" data-a="tab" data-v="settings">Settings</button> to see how many of each item you own.</p>';
+    if (state === 'off') return '';
+    var times = S.sell.items.map(function (e) { return S.stock[categoryOf(e.id)]; }).filter(Boolean).map(function (x) { return x.at; });
+    return (S.stockError ? '<div class="msg err">' + esc(S.stockError) + '</div>' : '') + '<div class="bar stockbar"><span class="sub">' +
+      (S.stockBusy ? 'Loading your stock …' : times.length ? 'Your stock from ' + ago(Math.min.apply(null, times)) + '. Torn renews it every 15 minutes.' : 'Your stock is not loaded yet.') +
+      '</span><button class="btn" data-a="refreshStock"' + (S.stockBusy ? ' disabled' : '') + '>Refresh stock</button></div>';
+  }
+
   function lotHtml() {
     var items = S.sell.items;
     if (!items.length) return '<p class="empty">No items yet. Search above or use Quick add.</p>';
@@ -1440,25 +1569,28 @@
     var rows = items.map(function (e) {
       var m = market.get(e.id), mv = m ? m.ref : 0, mine = own.get(e.id), name = esc(e.name);
       if (e.qty) { worth += mv * e.qty; count++; }
-      return '<div class="lot"><div class="nm">' + name + '<small>' + (mv ? 'market value ' + money(mv) : 'no market value') + (SETS[e.id] ? ' per set' : '') + '</small></div>' +
+      return '<div class="lot"><div class="nm">' + name + '<small>' + (mv ? 'market value ' + money(mv) : 'no market value') + (SETS[e.id] ? ' per set' : '') + '<span id="s' + e.id + '">' + stockHtml(e) + '</span></small></div>' +
         '<div class="step"><button data-a="less" data-v="' + e.id + '" aria-label="One less ' + name + '"' + (e.qty ? '' : ' disabled') + '>−</button>' +
         '<input id="q' + e.id + '" type="text" inputmode="numeric" data-q="' + e.id + '" aria-label="Quantity of ' + name + '" placeholder="0" value="' + (e.qty || '') + '">' +
         '<button data-a="moreOf" data-v="' + e.id + '" aria-label="One more ' + name + '">+</button></div>' +
         (SETS[e.id] ? '<span class="paid"></span>' : '<label class="paid"><span>Paid each</span><input id="p' + e.id + '" type="text" data-p="' + e.id + '"' + (badPaid(e) ? ' aria-invalid="true"' : '') + ' aria-label="Price paid for each ' + name + '" placeholder="' + (mine ? mine.toLocaleString('en-US') : 'optional') + '" value="' + esc(e.paid) + '"></label>') +
         '<button class="icon" data-a="dropItem" data-v="' + e.id + '" aria-label="Remove ' + name + '">✕</button></div>';
     }).join('');
-    return '<div class="lots">' + rows + '</div><div class="bar lotsum"><span class="sub" id="lotsum">' + lotSum(count, worth) + '</span><button class="link" data-a="clearLot">Remove all</button></div>';
+    return stockBar() + '<div class="lots">' + rows + '</div><div class="bar lotsum"><span class="sub" id="lotsum">' + lotSum(count, worth) + '</span><button class="link" data-a="clearLot">Remove all</button></div>';
   }
   function lotSum(count, worth) { return count + (count === 1 ? ' item' : ' items') + ' with a quantity' + (worth ? ', market value ' + money(worth) : ''); }
   function updateLotSum() {
     var market = getMarketMap(), worth = 0, count = 0;
     S.sell.items.forEach(function (e) { var m = market.get(e.id); if (e.qty) { count++; worth += (m ? m.ref : 0) * e.qty; } });
     if ($('#lotsum')) $('#lotsum').textContent = lotSum(count, worth);
+    S.sell.items.forEach(function (e) { if ($('#s' + e.id)) $('#s' + e.id).innerHTML = stockHtml(e); });
   }
   // After changes to the list: rows and the hint that the suggestions are out of date
   function renderLot() {
     saveLot();
     keepFocus(function () { if ($('#lotrows')) $('#lotrows').innerHTML = lotHtml(); });
+    var a = shadow.activeElement; // a quantity that was just filled in can be typed over
+    if (a && a.dataset && a.dataset.q && lotEntry(a.dataset.q) && lotEntry(a.dataset.q).auto) a.select();
     renderSell();
   }
   function lotEntry(v) { return S.sell.items.filter(function (e) { return e.id === Number(v); })[0]; }
@@ -1556,14 +1688,14 @@
 
   function viewSettings() {
     var own = store.get('key', '');
-    var status = own ? 'Your own key is saved (ends in ' + esc(own.slice(-3)) + ').' : getKey() ? 'The key from Torn PDA is being used.' : 'No key saved. ' + (S.source === 'torn' ? 'Torn as the source of market values needs one.' : 'The script works without one. A key adds item categories and player names.');
+    var status = own ? 'Your own key is saved (ends in ' + esc(own.slice(-3)) + ').' : getKey() ? 'The key from Torn PDA is being used.' : 'No key saved. ' + (S.source === 'torn' ? 'Torn as the source of market values needs one.' : 'The script works without one. A key adds item categories, player names and your item stock.');
     var block = activeBlock(getKey());
     var tos = [
-      ['Data storage', 'Only locally on this device: settings, your API key, your own prices, items you want to sell, history, recent searches, favourites and cached prices'],
+      ['Data storage', 'Only locally on this device: settings, your API key, your own prices, items you want to sell, amounts of items you own, history, recent searches, favourites and cached prices'],
       ['Data sharing', 'None. TornW3B (weav3r.dev) receives requests for market values, for buyers of the items you search and for the player ID of a pricelist, never your key or quantities.'],
-      ['Purpose of use', 'Fetch item categories and market values, show player names for pricelists, detect your own player ID'],
+      ['Purpose of use', 'Fetch item categories and market values, show player names for pricelists, detect your own player ID, show how many of each item you own on the Sell tab'],
       ['Key storage and sharing', 'Only locally on this device, sent exclusively to api.torn.com'],
-      ['Key access level', 'Public (torn: items, user: basic)']
+      ['Key access level', 'Public (torn: items, user: basic), Minimal for your item stock (user: inventory)']
     ];
     return '<h3>Source of market values</h3><div class="row2" style="margin-top:0">' +
       '<label class="check"><input type="radio" name="src" data-s="w3b"' + (S.source === 'w3b' ? ' checked' : '') + (S.busy ? ' disabled' : '') + '>TornW3B (no key needed, includes bazaar prices)</label>' +
@@ -1574,7 +1706,8 @@
       (block ? '<div class="msg err">' + esc(blockText(block)) + (block.key ? '<div class="bar"><button class="btn" data-a="unblock">I fixed it, allow this key again</button></div>' : '') + '</div>' : '') + msgHtml() +
       '<form class="bar" data-f="key"><input class="grow secret" style="width:auto" id="key" type="text" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" data-lpignore="true" data-1p-ignore data-bwignore maxlength="16" aria-label="API key" placeholder="16-character key">' +
       '<button class="btn main" type="submit">Save</button>' + (own ? '<button class="btn" type="button" data-a="delKey">Delete</button>' : '') + '</form>' +
-      '<p class="sub" style="margin-top:10px"><a href="https://www.torn.com/preferences.php#tab=api" target="_blank" rel="noopener">Create a key in Torn</a>. A Public key is enough.</p>' +
+      '<p class="sub" style="margin-top:10px"><a href="https://www.torn.com/preferences.php#tab=api" target="_blank" rel="noopener">Create a key in Torn</a>. A Public key is enough for prices, Minimal Access also shows how many of each item you own.</p>' +
+      (getKey() ? '<label class="check"><input type="checkbox" data-c="stock"' + (store.get('stockOk', null) ? ' checked' : '') + '>Show my item stock on the Sell tab</label>' : '') +
       '<h3>How your key is used</h3><table class="tos">' + tos.map(function (r) { return '<tr><th scope="row">' + r[0] + '</th><td>' + r[1] + '</td></tr>'; }).join('') + '</table>' +
       '<p class="sub" style="margin-top:10px">Pricelists and bazaar prices are provided by TornW3B: <a href="https://weav3r.dev/terms-of-service" target="_blank" rel="noopener">Terms of Service</a>, <a href="https://weav3r.dev/privacy-policy" target="_blank" rel="noopener">Privacy Policy</a></p>' +
       '<h3>Requests</h3><p>The script only requests data when you trigger it yourself. It performs no in-game actions and does not scrape Torn pages.</p>';
@@ -1605,15 +1738,16 @@
       if (!lotEntry(id)) addToLot(id, 0, '');
       S.pick = ''; S.hi = 0;
       if ($('#pick')) $('#pick').value = '';
-      renderSugg(); renderLot();
+      fillStock(); renderSugg(); renderLot();
       var q = $('#q' + id);
       if (q) { q.focus(); q.select(); q.scrollIntoView({ block: 'nearest' }); }
+      loadStock(false);
     },
     addGroup: function (v) {
       (v === 'fav' ? S.itemFavs : SETS[v]).forEach(function (id) {
         if ((id > 0 || SETS[id]) && !lotEntry(id)) addToLot(id, 0, '');
       });
-      renderLot();
+      fillStock(); renderLot(); loadStock(false);
     },
     togglePaste: function () { S.paste = !S.paste; render(); if (S.paste) $('#lot').focus(); },
     addPaste: function () {
@@ -1622,10 +1756,15 @@
       saveLot();
       S.msg = res.errors.length ? { type: 'warn', text: res.errors.slice(0, 5).join('. ') + '.' } : res.items.length ? null : { type: 'err', text: 'The list is empty.' };
       if (res.items.length && !res.errors.length) { S.paste = false; }
-      render();
+      render(); loadStock(false);
     },
-    less: function (v) { var e = lotEntry(v); e.qty = Math.max(0, e.qty - 1); renderLot(); },
-    moreOf: function (v) { lotEntry(v).qty++; renderLot(); },
+    less: function (v) { var e = lotEntry(v); e.qty = Math.max(0, e.qty - 1); e.auto = false; renderLot(); },
+    moreOf: function (v) { var e = lotEntry(v); e.qty++; e.auto = false; renderLot(); },
+    useStock: function (v) { var e = lotEntry(v); e.qty = stockFor(e) || 0; e.auto = true; renderLot(); },
+    refreshStock: function () { loadStock(true); },
+    stockYes: function () { store.set('stockOk', true); loadStock(false); },
+    stockNo: function () { store.set('stockOk', false); renderLot(); },
+    stockRetry: function () { store.set('stockLow', ''); loadStock(true); },
     dropItem: function (v) { S.sell.items = S.sell.items.filter(function (e) { return e.id !== Number(v); }); renderLot(); },
     clearLot: function () { S.sell.items = []; renderLot(); },
     cancelSell: function () { S.cancel = true; progress('Cancelling …'); },
@@ -1681,10 +1820,10 @@
       } catch (e) { S.msg = { type: 'err', text: e.message }; }
       render(); showTransfer();
     },
-    pdaYes: function () { store.set('pdaKey', true); run(function () { return ensureMarket(false); }); },
+    pdaYes: function () { store.set('pdaKey', true); allowStock(); run(function () { return ensureMarket(false); }); },
     pdaNo: function () { store.set('pdaKey', false); render(); },
     unblock: function () { clearKeyBlock(); S.msg = { type: 'ok', text: 'The key will be used again with your next request.' }; render(); },
-    delKey: function () { store.set('key', ''); clearKeyBlock(); S.msg = { type: 'ok', text: 'Key deleted.' }; render(); },
+    delKey: function () { store.set('key', ''); clearKeyBlock(); clearStock(); S.msg = { type: 'ok', text: 'Key deleted.' }; render(); },
     ownAuto: function () {
       run(async function () { var me = await fetchPlayer(null); await setOwnId(me.id, me.name); });
     },
@@ -1733,7 +1872,7 @@
     if (kind === 'key') {
       var key = $('#key').value.trim();
       if (!/^[A-Za-z0-9]{16}$/.test(key)) S.msg = { type: 'err', text: 'An API key has exactly 16 letters and digits.' };
-      else { store.set('key', key); clearKeyBlock(); $('#key').value = ''; S.msg = { type: 'ok', text: 'Key saved.' }; }
+      else { store.set('key', key); clearKeyBlock(); clearStock(); allowStock(); $('#key').value = ''; S.msg = { type: 'ok', text: 'Key saved.' }; }
       render();
       return;
     }
@@ -1755,7 +1894,7 @@
       if (el.id === 'gain') { S.sell.minGain = el.value; S.sellPick = -1; el.setAttribute('aria-invalid', badGain()); }
       else if (el.dataset.q) {
         var qty = parseAmount(el.value) || 0, row = lotEntry(el.dataset.q);
-        row.qty = Math.min(qty, 1e7);
+        row.qty = Math.min(qty, 1e7); row.auto = false;
         el.setAttribute('aria-invalid', !!el.value.trim() && !qty && parseAmount(el.value) === null);
         el.parentNode.firstChild.disabled = !row.qty;
         updateLotSum();
@@ -1791,7 +1930,9 @@
     } else if (el.dataset.c === 'setSum') {
       S.setSum = el.checked; store.set('setSum', S.setSum); marketMap = null; render();
     } else if (el.dataset.c === 'pda') {
-      store.set('pdaKey', el.checked); render();
+      store.set('pdaKey', el.checked); clearStock(); render();
+    } else if (el.dataset.c === 'stock') {
+      store.set('stockOk', el.checked); if (!el.checked) clearStock(); render();
     } else if (el.dataset.c === 'compare') {
       if (!el.checked) { setCompare(false); render(); return; }
       run(async function () { await ensureOwn(false); setCompare(true); });

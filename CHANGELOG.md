@@ -2,6 +2,12 @@
 
 All notable changes to Torn Pricelist Compare.
 
+## 1.7.0 (2026-12-30)
+
+- Added your item stock to the **Sell** tab: the script shows how many of each item you own and fills in the quantity when you add it
+- Added **Refresh stock** and a warning when a quantity is higher than your stock
+- Reading the stock needs an API key with Minimal Access. The script asks before it uses a saved key for this, and everything else keeps working with a Public key
+
 ## 1.6.0 (2026-12-30)
 
 - Changed the **Sell** tab: search and tap items instead of typing a list, set quantities with plus and minus, and enter what you paid next to each item

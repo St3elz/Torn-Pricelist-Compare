@@ -11,7 +11,7 @@ A userscript for [Torn](https://www.torn.com) traders. Load any public [TornW3B]
 - **Find the best buyers** for a mixed lot, bundled into as few trades as make sense
 - **Export and import** to use the same history and favourites on another device
 - **Filters** for name, category, buy %, minimum value and who pays more
-- **No API key required.** A Public key adds item categories and player names
+- **No API key required.** A Public key adds item categories and player names, Minimal Access also shows how many of each item you own
 
 ## Installation
 
@@ -32,7 +32,7 @@ In Chrome and other Chromium browsers, Tampermonkey may ask you to turn on "Allo
    ```
 3. Open or reload a Torn page and tap the **%** button.
 
-The first time you open the script, it asks whether it may use the API key from Torn PDA. The key adds item categories and player names. You can also continue without it and change your choice under **Settings**.
+The first time you open the script, it asks whether it may use the API key from Torn PDA. The key adds item categories, player names and your item stock. You can also continue without it and change your choice under **Settings**.
 
 ### Updates
 
@@ -95,6 +95,8 @@ The **Sell** tab looks for active buyers on TornW3B and suggests how to split yo
 
 **Quick add** puts all museum plushies, all museum flowers or your favourite items on the list at once. You only fill in the quantities; items without one are ignored. You can also pick **Plushie Set** or **Flower Set** and enter the number of sets, or paste a whole list such as `Panda Plushie x40`. The list stays saved until you remove it.
 
+**Your stock:** with an API key, the script shows how many of each item you own and fills in that quantity when you add an item. You can change the quantity at any time. Tap the number, for example **40 in stock**, to use the full amount again. **Refresh stock** asks Torn for current numbers, but Torn itself only renews them every 15 minutes, so items you have just traded may still be counted. Equipped items and items that belong to your faction are left out. If you use the key for this for the first time, the script asks you first.
+
 ![Sell tab with the item list and suggestions](images/08-sell.png)
 
 | Setting | What it does |
@@ -117,7 +119,7 @@ Choose where market values come from and add an optional API key.
 
 | | TornW3B (default) | Torn API |
 | --- | --- | --- |
-| API key | Not needed | Public key |
+| API key | Not needed for prices | Public key |
 | Prices | Market value, bazaar average, lowest bazaar | Market value |
 | Flower and Plushie Set | TornW3B's value for the set, or the sum of the items | Sum of the items |
 
@@ -153,11 +155,11 @@ On small screens the filters are tucked behind the **Filter** button.
 
 | | |
 | --- | --- |
-| **Data storage** | Only locally on your device: settings, your API key, your own prices, items you want to sell, history, recent searches, favourites and cached prices |
+| **Data storage** | Only locally on your device: settings, your API key, your own prices, items you want to sell, amounts of items you own, history, recent searches, favourites and cached prices |
 | **Data sharing** | None. TornW3B receives requests for market values, for buyers of the items you search and for the player ID of a pricelist, never your key or quantities |
-| **Purpose of use** | Fetch item categories and market values, show player names, detect your own player ID |
+| **Purpose of use** | Fetch item categories and market values, show player names, detect your own player ID, show how many of each item you own on the Sell tab |
 | **Key storage and sharing** | Only locally on your device, sent exclusively to api.torn.com |
-| **Key access level** | Public (`torn: items`, `user: basic`) |
+| **Key access level** | Public (`torn: items`, `user: basic`), Minimal for your item stock (`user: inventory`) |
 
 TornW3B has its own [Terms of Service](https://weav3r.dev/terms-of-service) and [Privacy Policy](https://weav3r.dev/privacy-policy).
 
@@ -178,6 +180,7 @@ The script was written with [Torn's rules](https://www.torn.com/rules.php) in mi
 | Percentages show "–" | The chosen source has no price for that item. Try **Market value** as the basis |
 | "The API key is invalid" | Save a new key in **Settings**. A rejected key is not sent again |
 | "The key is paused" or "access level … too low" | The script stops using that key. Fix it in Torn, then tap **I fixed it, allow this key again** in **Settings** |
+| "This API key has too little access" on the Sell tab | Create a key with Minimal Access or higher in Torn and save it in **Settings**. Everything else works with a Public key |
 | Most items show "No category" | Add a Public API key in **Settings**, then tap **Refresh** |
 | The **%** button is missing | Check that the script is enabled and reload the page. It is hidden on attack pages |
 
