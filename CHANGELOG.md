@@ -2,6 +2,12 @@
 
 All notable changes to Torn Pricelist Compare.
 
+## 1.6.0 (2026-12-30)
+
+- Changed the **Sell** tab: search and tap items instead of typing a list, set quantities with plus and minus, and enter what you paid next to each item
+- Added quick buttons for all plushies, all flowers and favourite items. Pasting a list is still possible
+- Added **Start trade**, which opens a new Torn trade with the suggested buyer. The buyer's name links to the profile
+
 ## 1.5.0 (2026-12-29)
 
 - Added a **Sell** tab that finds active buyers for a list of items on TornW3B

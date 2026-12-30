@@ -88,12 +88,14 @@ Your percentages always refer to the market value, even while bazaar prices are 
 
 The **Sell** tab looks for active buyers on TornW3B and suggests how to split your items between them.
 
-1. Enter the items you want to sell, one per line, for example `Panda Plushie 40` or `25x Xanax`. `Plushie Set 10` stands for ten of each plushie in the set.
+1. Search an item and tap it, or press Enter. Then set the quantity with **+** and **−** or type it in. Press Enter to get back to the search.
 2. Tap **Find buyers**.
 3. Pick a suggestion. **1 trade** is the best single buyer. The others split the lot between two, three or more buyers if that brings more money.
-4. Open the buyer's Torn profile and start the trade yourself.
+4. Tap **Start trade**. Torn opens a new trade with this buyer, and you add the items yourself.
 
-![Sell tab with three suggestions](images/08-sell.png)
+**Quick add** puts all museum plushies, all museum flowers or your favourite items on the list at once. You only fill in the quantities; items without one are ignored. You can also pick **Plushie Set** or **Flower Set** and enter the number of sets, or paste a whole list such as `Panda Plushie x40`. The list stays saved until you remove it.
+
+![Sell tab with the item list and suggestions](images/08-sell.png)
 
 | Setting | What it does |
 | --- | --- |
@@ -101,7 +103,7 @@ The **Sell** tab looks for active buyers on TornW3B and suggests how to split yo
 | **Never sell below my price** | Leaves out offers below your own price. Items without a good enough offer are listed as not sold |
 | **Skip this buyer** | Works out the suggestions again without this buyer |
 
-The profit is based on your prices from **My list**. If you paid something else, add it after an `@`, for example `Peony 60 @ 54,500`.
+The profit is based on your prices from **My list**. If you paid something else, enter it under **Paid each**. In a pasted list, add it after an `@`, for example `Peony 60 @ 54,500`.
 
 The script counts bulk prices and prices for complete museum sets, as far as the best buyers list them. A search covers up to 30 different items and sends one request per item, plus up to six for pricelists. Above 20 requests it waits for the next free slot, so a full set of flowers and plushies takes a little over a minute. You can cancel at any time and keep what was found.
 
@@ -165,7 +167,7 @@ The script was written with [Torn's rules](https://www.torn.com/rules.php) in mi
 
 - It only uses data from the Torn API and the public TornW3B API. It makes no non-API requests to Torn and does not scrape pages.
 - Requests only start when you trigger them. A buyer search sends several requests one after the other after a single tap. There is no background polling, and the script limits itself to 20 requests per minute.
-- It performs no in-game actions. Nothing is bought, sold, clicked or filled in for you.
+- It performs no in-game actions. Nothing is bought, sold, clicked or filled in for you. **Start trade** only opens Torn's trade page.
 
 ## Troubleshooting
 
