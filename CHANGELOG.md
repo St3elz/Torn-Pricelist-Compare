@@ -2,6 +2,11 @@
 
 All notable changes to Torn Pricelist Compare.
 
+## 1.8.0 (2026-12-31)
+
+- Added a trade title: **Start trade** now fills in the title on Torn's trade page, for example `40x Panda Plushie, 25x Xanax | $23,185,405`
+- Added a template for the title on the **Sell** tab. An empty template switches this off. Text that is already in the field is never replaced, and the trade is never started for you
+
 ## 1.7.0 (2026-12-30)
 
 - Added your item stock to the **Sell** tab: the script shows how many of each item you own and fills in the quantity when you add it

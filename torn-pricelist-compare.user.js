@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Torn Pricelist Compare
 // @namespace    torn-pricelist-compare
-// @version      1.7.0
+// @version      1.8.0
 // @description  Compares public TornW3B pricelists with Torn market values (buy price in %) and with your own pricelist. Desktop and Torn PDA.
 // @author       St3elz
 // @license      MIT
@@ -23,9 +23,10 @@
  * RULE COMPLIANCE
  * - Data comes only from the official Torn API (api.torn.com) and the public
  *   TornW3B API (weav3r.dev). No non-API requests are made to Torn.
- * - No Torn pages are scraped, no in-game actions are performed, nothing is clicked
- *   or filled in automatically. Only the address of the current page is read, to
- *   suggest the player ID when a profile is open.
+ * - No Torn pages are scraped, no in-game actions are performed and nothing is clicked
+ *   or submitted. The address of the current page is read to suggest the player ID when
+ *   a profile is open. After a click on Start trade, the title field of the trade page
+ *   that this click opened is filled in. The user checks it and starts the trade.
  * - Every request is triggered by a click. There is no background polling.
  * - The API key (Public access, Minimal for your item stock) stays local and is sent only to api.torn.com.
  */
@@ -40,9 +41,10 @@
   // ---------------------------------------------------------------- Constants
 
   var NAME = 'Torn Pricelist Compare';
-  var VERSION = '1.7.0';       // keep in sync with @version
+  var VERSION = '1.8.0';       // keep in sync with @version
   var AUTHOR = 'St3elz';
   var CHANGELOG = [
+    ['1.8.0', ['Start trade fills in the trade title, with your own template']],
     ['1.7.0', ['Sell tab: shows how many of each item you own and fills in the quantity']],
     ['1.6.0', ['Sell tab: pick items from a search instead of typing a list', 'Start a trade directly from a suggestion']],
     ['1.5.0', ['New Sell tab: finds the best buyers for your items and bundles them into few trades']],
@@ -77,6 +79,7 @@
   var MAX_TERMS = 10;
   var MAX_CACHED_LISTS = 5;
   var PAGE = 100;
+  var DEFAULT_TITLE = '{items} | {total}';
   var MAX_LOT = 30;            // different items per buyer search, one request each
   var OFFERS_TTL = 5 * MIN;    // reuse offers of a search that is repeated or continued
   var STOCK_TTL = 15 * MIN;    // Torn renews the inventory of a category every 15 minutes
@@ -143,7 +146,7 @@
     itemFavs: store.get('itemFavs', []),
     terms: store.get('terms', []),
     // items: [{id, name, qty, paid}], paid is free text; text is the typed list of version 1.5.0
-    sell: Object.assign({ items: [], text: '', minGain: '20k', skipLoss: true }, store.get('sell', {})),
+    sell: Object.assign({ items: [], text: '', minGain: '20k', skipLoss: true, title: DEFAULT_TITLE }, store.get('sell', {})),
     // Own inventory by category: {name: {t: loaded, at: time of Torn's data, n: {itemId: amount}}}
     stock: store.get('stock', {}),
     stockBusy: false,
@@ -1150,6 +1153,54 @@
     return ids;
   }
 
+  // Title for a trade from the template on the Sell tab. The short form is used if Torn's field is too small.
+  function tradeTitle(trade, short) {
+    var items = trade.lines.map(function (l) { return l.qty.toLocaleString('en-US') + 'x ' + l.name; }).join(', ');
+    var pieces = trade.lines.reduce(function (a, l) { return a + l.qty; }, 0);
+    var values = {
+      items: short ? pieces.toLocaleString('en-US') + ' items' : items,
+      total: money(trade.value),
+      buyer: trade.buyer.name || 'Player ' + trade.buyer.id
+    };
+    return S.sell.title.replace(/\{(items|total|buyer)\}/gi, function (m, key) { return values[key.toLowerCase()]; }).replace(/\s+/g, ' ').trim();
+  }
+
+  // Remembers the title for the trade page that is about to open
+  function rememberTitle(id) {
+    if (!S.sellData) return;
+    var res = makePlans(S.sellData), plan = res.plans[S.sellPick >= 0 && S.sellPick < res.plans.length ? S.sellPick : res.pick];
+    var trade = plan && plan.trades.filter(function (t) { return t.buyer.id === id; })[0];
+    var title = trade ? tradeTitle(trade, false) : '';
+    store.set('tradeTitle', title ? { id: id, title: title, short: tradeTitle(trade, true), t: Date.now() } : null);
+  }
+
+  // On Torn's page for starting a trade: fills in the title once, only for the buyer that was
+  // clicked and only if the field is empty. Nothing is submitted.
+  var titleWatch = null;
+  function fillTradeTitle() {
+    if (titleWatch) { titleWatch(); titleWatch = null; }
+    if (!/\/trade\.php/i.test(location.pathname) || !/step=start/i.test(location.hash)) return;
+    var note = store.get('tradeTitle', null), user = /userID=(\d+)/i.exec(location.hash);
+    if (!note || !user || Number(user[1]) !== note.id || Date.now() - note.t > 10 * MIN) return;
+    var attempt = function () {
+      var box = document.querySelector('.init-trade .inputs textarea, .init-trade textarea, .init-trade input[name*="desc" i], #trade-container textarea[name*="desc" i], #trade-container input[name*="desc" i]');
+      if (!box) return false;
+      store.set('tradeTitle', null);
+      if (box.value.trim()) return true; // never replace text that is already there
+      var max = box.maxLength > 0 ? box.maxLength : Infinity;
+      var text = note.title.length <= max ? note.title : note.short.slice(0, max);
+      // The page may track the field itself, so set the value the way typing does
+      Object.getOwnPropertyDescriptor(Object.getPrototypeOf(box), 'value').set.call(box, text);
+      ['input', 'change', 'keyup'].forEach(function (type) { box.dispatchEvent(new Event(type, { bubbles: true })); });
+      return true;
+    };
+    if (attempt()) return;
+    var observer = new MutationObserver(function () { if (attempt()) titleWatch(); });
+    var timer = setTimeout(function () { if (titleWatch) titleWatch(); }, 20000);
+    titleWatch = function () { observer.disconnect(); clearTimeout(timer); };
+    observer.observe(document.body, { childList: true, subtree: true });
+  }
+
   // Profit of some lines, for the items with a known purchase price
   function profit(lines) {
     var known = lines.filter(function (l) { return l.cost; });
@@ -1521,6 +1572,8 @@
       '<div id="lotrows">' + lotHtml() + '</div>' +
       '<div class="row2"><label class="f">Extra trade must add<input id="gain" type="text"' + (badGain() ? ' aria-invalid="true"' : '') + ' value="' + esc(S.sell.minGain) + '"></label>' +
       '<label class="check"><input type="checkbox" data-c="skipLoss"' + (S.sell.skipLoss ? ' checked' : '') + '>Never sell below my price</label></div>' +
+      '<label class="f" style="margin-top:10px">Trade title<input id="ttl" type="text" maxlength="200" placeholder="Empty = do not fill in a title" value="' + esc(S.sell.title) + '"></label>' +
+      '<p class="sub" style="margin-top:4px">{items}, {total} and {buyer} are replaced when you tap Start trade.</p>' +
       '<div class="sellbar">' + msgHtml() + '<div class="bar"><button class="btn main" data-a="findBuyers"' + (S.busy ? ' disabled' : '') + '>Find buyers</button>' +
       (S.busy ? '<button class="btn" data-a="cancelSell">Cancel</button>' : '') + '</div></div><div id="sellres">' + (S.busy ? '' : sellResult()) + '</div>';
   }
@@ -1627,7 +1680,7 @@
           return '<div class="line"><div>' + l.qty.toLocaleString('en-US') + ' × ' + esc(l.name) + '<small>' + money(each) + ' each' + (l.mv ? ' · ' + pct(each / l.mv * 100) + ' of market value' : '') + '</small></div>' +
             '<div class="n">' + money(l.value) + (gain !== null ? '<small class="' + (gain < 0 ? 'bad' : 'good') + '">' + signed(gain) + '</small>' : '') + '</div></div>';
         }).join('') + (p && plan.trades.length > 1 && t.lines.length > 1 ? '<p class="sub">' + p + '</p>' : '') +
-        '<div class="bar"><a class="btn main" href="https://www.torn.com/trade.php#step=start&amp;userID=' + esc(b.id) + '" target="_blank" rel="noopener">Start trade</a>' +
+        '<div class="bar"><a class="btn main" data-a="startTrade" data-v="' + esc(b.id) + '" title="' + esc(S.sell.title.trim() ? 'Trade title: ' + tradeTitle(t, false) : '') + '" href="https://www.torn.com/trade.php#step=start&amp;userID=' + esc(b.id) + '" target="_blank" rel="noopener">Start trade</a>' +
         '<button class="btn" data-a="open" data-v="' + esc(b.id) + '">Pricelist</button><button class="btn" data-a="skipBuyer" data-v="' + esc(b.id) + '">Skip this buyer</button></div></section>';
     }).join('');
     return html + unsoldHtml(data, plan.unsold, res.buyers) +
@@ -1710,7 +1763,7 @@
       (getKey() ? '<label class="check"><input type="checkbox" data-c="stock"' + (store.get('stockOk', null) ? ' checked' : '') + '>Show my item stock on the Sell tab</label>' : '') +
       '<h3>How your key is used</h3><table class="tos">' + tos.map(function (r) { return '<tr><th scope="row">' + r[0] + '</th><td>' + r[1] + '</td></tr>'; }).join('') + '</table>' +
       '<p class="sub" style="margin-top:10px">Pricelists and bazaar prices are provided by TornW3B: <a href="https://weav3r.dev/terms-of-service" target="_blank" rel="noopener">Terms of Service</a>, <a href="https://weav3r.dev/privacy-policy" target="_blank" rel="noopener">Privacy Policy</a></p>' +
-      '<h3>Requests</h3><p>The script only requests data when you trigger it yourself. It performs no in-game actions and does not scrape Torn pages.</p>';
+      '<h3>Requests</h3><p>The script only requests data when you trigger it yourself. It performs no in-game actions and does not scrape Torn pages. After Start trade it only fills in the title on Torn\'s trade page, you start the trade yourself.</p>';
   }
 
   function viewInfo() {
@@ -1769,6 +1822,7 @@
     clearLot: function () { S.sell.items = []; renderLot(); },
     cancelSell: function () { S.cancel = true; progress('Cancelling …'); },
     plan: function (v) { S.sellPick = Number(v); renderSell(); },
+    startTrade: function (v) { rememberTitle(Number(v)); }, // the link itself opens the page
     skipBuyer: function (v) { S.skipped = S.skipped.concat(Number(v)); S.sellPick = -1; renderSell(); },
     unskip: function () { S.skipped = []; S.sellPick = -1; renderSell(); },
     info: function () {
@@ -1885,13 +1939,20 @@
   // Leaving the search field updates the recent searches. Without this, a click on one of them gets lost.
   panel.addEventListener('mousedown', function (e) { if (e.target.closest('#terms')) e.preventDefault(); });
 
+  // Middle click opens the trade in a new tab
+  panel.addEventListener('auxclick', function (e) {
+    var el = e.target.closest('[data-a=startTrade]');
+    if (el) ACTIONS.startTrade(el.dataset.v);
+  });
+
   var typing;
   panel.addEventListener('input', function (e) {
     var el = e.target;
     if (el.id === 'otext') S.draft = el.value;
     if (el.id === 'pick') { S.pick = el.value; S.hi = 0; renderSugg(); return; }
-    if (el.id === 'gain' || el.dataset.q || el.dataset.p) {
-      if (el.id === 'gain') { S.sell.minGain = el.value; S.sellPick = -1; el.setAttribute('aria-invalid', badGain()); }
+    if (el.id === 'gain' || el.id === 'ttl' || el.dataset.q || el.dataset.p) {
+      if (el.id === 'ttl') S.sell.title = el.value;
+      else if (el.id === 'gain') { S.sell.minGain = el.value; S.sellPick = -1; el.setAttribute('aria-invalid', badGain()); }
       else if (el.dataset.q) {
         var qty = parseAmount(el.value) || 0, row = lotEntry(el.dataset.q);
         row.qty = Math.min(qty, 1e7); row.auto = false;
@@ -2004,6 +2065,8 @@
   fab.addEventListener('pointercancel', function () { drag = null; });
   fab.addEventListener('click', function () { if (moved) { moved = false; return; } openPanel(); });
   window.addEventListener('resize', placeFab);
+  window.addEventListener('hashchange', fillTradeTitle);
+  fillTradeTitle();
   placeFab();
 
   if (typeof GM_registerMenuCommand === 'function') {

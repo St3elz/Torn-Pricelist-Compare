@@ -91,7 +91,7 @@ The **Sell** tab looks for active buyers on TornW3B and suggests how to split yo
 1. Search an item and tap it, or press Enter. Then set the quantity with **+** and **−** or type it in. Press Enter to get back to the search.
 2. Tap **Find buyers**.
 3. Pick a suggestion. **1 trade** is the best single buyer. The others split the lot between two, three or more buyers if that brings more money.
-4. Tap **Start trade**. Torn opens a new trade with this buyer, and you add the items yourself.
+4. Tap **Start trade**. Torn opens a new trade with this buyer and the script fills in the title. Check it, start the trade and add the items yourself.
 
 **Quick add** puts all museum plushies, all museum flowers or your favourite items on the list at once. You only fill in the quantities; items without one are ignored. You can also pick **Plushie Set** or **Flower Set** and enter the number of sets, or paste a whole list such as `Panda Plushie x40`. The list stays saved until you remove it.
 
@@ -103,6 +103,7 @@ The **Sell** tab looks for active buyers on TornW3B and suggests how to split yo
 | --- | --- |
 | **Extra trade must add** | Decides which suggestion is recommended. With `20k`, another trade is only recommended if it brings at least $20,000 more |
 | **Never sell below my price** | Leaves out offers below your own price. Items without a good enough offer are listed as not sold |
+| **Trade title** | Template for the title of the trade. `{items}`, `{total}` and `{buyer}` are replaced, for example `40x Panda Plushie, 25x Xanax \| $23,185,405`. Leave it empty to enter titles yourself |
 | **Skip this buyer** | Works out the suggestions again without this buyer |
 
 The profit is based on your prices from **My list**. If you paid something else, enter it under **Paid each**. In a pasted list, add it after an `@`, for example `Peony 60 @ 54,500`.
@@ -169,7 +170,7 @@ The script was written with [Torn's rules](https://www.torn.com/rules.php) in mi
 
 - It only uses data from the Torn API and the public TornW3B API. It makes no non-API requests to Torn and does not scrape pages.
 - Requests only start when you trigger them. A buyer search sends several requests one after the other after a single tap. There is no background polling, and the script limits itself to 20 requests per minute.
-- It performs no in-game actions. Nothing is bought, sold, clicked or filled in for you. **Start trade** only opens Torn's trade page.
+- It performs no in-game actions. Nothing is bought, sold, clicked or submitted for you. **Start trade** opens Torn's trade page and fills in the title field there, nothing else.
 
 ## Troubleshooting
 
