@@ -91,9 +91,9 @@ The **Sell** tab looks for active buyers on TornW3B and suggests how to split yo
 1. Search an item and tap it, or press Enter. Then set the quantity with **+** and **−** or type it in. Press Enter to get back to the search.
 2. Tap **Find buyers**.
 3. Pick a suggestion. **1 trade** is the best single buyer. The others split the lot between two, three or more buyers if that brings more money.
-4. Tap **Start trade**. Torn opens a new trade with this buyer and the script fills in the title. Check it, start the trade and add the items yourself.
+4. Tap **Start trade**. Torn opens a new trade with this buyer in the same tab and the script fills in the title. Check it, start the trade and add the items yourself. Tap the **%** button afterwards to get back to your suggestions for the next buyer. To keep the page open, open **Start trade** in a new tab, for example with a middle click.
 
-**Quick add** puts all museum plushies, all museum flowers or your favourite items on the list at once. You only fill in the quantities; items without one are ignored. You can also pick **Plushie Set** or **Flower Set** and enter the number of sets, or paste a whole list such as `Panda Plushie x40`. The list stays saved until you remove it.
+**Quick add** puts all museum plushies, all museum flowers or your favourite items on the list at once. With an API key, **Add a whole category** adds for example all drugs or all plushies. If the script may read your stock, it only adds the items you own. You only fill in the quantities; items without one are ignored and can be removed with one tap. You can also pick **Plushie Set** or **Flower Set** and enter the number of sets, or paste a whole list such as `Panda Plushie x40`. The list stays saved until you remove it.
 
 **Your stock:** with an API key, the script shows how many of each item you own and fills in that quantity when you add an item. You can change the quantity at any time. Tap the number, for example **40 in stock**, to use the full amount again. **Refresh stock** asks Torn for current numbers, but Torn itself only renews them every 15 minutes, so items you have just traded may still be counted. Equipped items and items that belong to your faction are left out. If you use the key for this for the first time, the script asks you first.
 
@@ -108,7 +108,7 @@ The **Sell** tab looks for active buyers on TornW3B and suggests how to split yo
 
 The profit is based on your prices from **My list**. If you paid something else, enter it under **Paid each**. In a pasted list, add it after an `@`, for example `Peony 60 @ 54,500`.
 
-The script counts bulk prices and prices for complete museum sets, as far as the best buyers list them. A search covers up to 30 different items and sends one request per item, plus up to six for pricelists. Above 20 requests it waits for the next free slot, so a full set of flowers and plushies takes a little over a minute. You can cancel at any time and keep what was found.
+The script counts bulk prices and prices for complete museum sets, as far as the best buyers list them. A search covers up to 100 different items and sends one request per item, plus up to six for pricelists. Above 20 requests it waits for the next free slot, so a full set of flowers and plushies takes a little over a minute. You can cancel at any time and keep what was found.
 
 TornW3B only returns buyers who were active recently. Buyers may still limit quantities or run out of money, so agree on items and prices before you trade.
 

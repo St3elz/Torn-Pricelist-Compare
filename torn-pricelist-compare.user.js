@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Torn Pricelist Compare
 // @namespace    torn-pricelist-compare
-// @version      1.8.0
+// @version      1.9.0
 // @description  Compares public TornW3B pricelists with Torn market values (buy price in %) and with your own pricelist. Desktop and Torn PDA.
 // @author       St3elz
 // @license      MIT
@@ -41,9 +41,10 @@
   // ---------------------------------------------------------------- Constants
 
   var NAME = 'Torn Pricelist Compare';
-  var VERSION = '1.8.0';       // keep in sync with @version
+  var VERSION = '1.9.0';       // keep in sync with @version
   var AUTHOR = 'St3elz';
   var CHANGELOG = [
+    ['1.9.0', ['Sell tab: add whole categories at once', 'Start trade opens in the same tab', 'Up to 100 different items per search']],
     ['1.8.0', ['Start trade fills in the trade title, with your own template']],
     ['1.7.0', ['Sell tab: shows how many of each item you own and fills in the quantity']],
     ['1.6.0', ['Sell tab: pick items from a search instead of typing a list', 'Start a trade directly from a suggestion']],
@@ -80,7 +81,7 @@
   var MAX_CACHED_LISTS = 5;
   var PAGE = 100;
   var DEFAULT_TITLE = '{items} | {total}';
-  var MAX_LOT = 30;            // different items per buyer search, one request each
+  var MAX_LOT = 100;           // different items per buyer search, one request each
   var OFFERS_TTL = 5 * MIN;    // reuse offers of a search that is repeated or continued
   var STOCK_TTL = 15 * MIN;    // Torn renews the inventory of a category every 15 minutes
   var STOCK_CATS = ['Alcohol', 'Artifact', 'Book', 'Booster', 'Candy', 'Car', 'Clothing', 'Collectible', 'Defensive', 'Drug', 'Energy Drink', 'Enhancer', 'Flower',
@@ -151,6 +152,7 @@
     stock: store.get('stock', {}),
     stockBusy: false,
     stockError: '',
+    lotNote: '',                                 // result of adding a category
     pick: '',                                    // item search on the Sell tab
     hi: 0,                                       // highlighted search result
     paste: false,
@@ -519,7 +521,8 @@
       return;
     }
     // TornW3B has no item categories. With a key they come from Torn, about once a week.
-    if (!torn && getKey() && stale(S.market, TYPES_TTL, false)) {
+    // Lists saved before 1.7.0 lack the category for weapons and armor.
+    if (!torn && getKey() && (stale(S.market, TYPES_TTL, false) || S.market.rows[0].length < 5)) {
       try { await fetchMarket(); }
       catch (e) { if (!S.market) warn('Item categories could not be loaded. ' + e.message); }
     }
@@ -835,6 +838,45 @@
     var row = ((S.market && S.market.rows) || []).filter(function (x) { return x[0] === id; })[0];
     if (!row) return '';
     return row[4] !== undefined ? row[4] : STOCK_CATS.indexOf(row[2]) >= 0 ? row[2] : '';
+  }
+
+  // Categories that can be added as a whole: name -> item ids. Needs the item list from Torn.
+  function categories() {
+    var map = getMarketMap(), cats = new Map();
+    ((S.market && S.market.rows) || []).forEach(function (r) {
+      var cat = r[4] || r[2], m = map.get(r[0]);
+      if (!m || !m.ref) return; // items without a market value are not traded
+      if (!cats.has(cat)) cats.set(cat, []);
+      cats.get(cat).push(r[0]);
+    });
+    return cats;
+  }
+
+  // With a known stock only the items you own are added, otherwise the whole category
+  async function addCategory(cat) {
+    if (S.stockBusy) return;
+    S.stockError = ''; S.lotNote = '';
+    if (stockState() === 'on' && STOCK_CATS.indexOf(cat) >= 0) {
+      var s = S.stock[cat], now = Date.now();
+      if (!s || (now - s.at >= STOCK_TTL && now - s.t >= MIN)) {
+        S.stockBusy = true; renderLot();
+        try { await fetchStock(cat); }
+        catch (e) {
+          if (e.lowAccess) store.set('stockLow', getKey());
+          else S.stockError = 'Your stock could not be loaded. ' + e.message;
+        }
+        S.stockBusy = false;
+        if (S.stockError) { renderLot(); return; }
+      }
+    }
+    var ids = categories().get(cat) || [], owned = stockState() === 'on' && S.stock[cat];
+    if (owned) ids = ids.filter(function (id) { return owned.n[id] > 0; });
+    var fresh = ids.filter(function (id) { return !lotEntry(id); });
+    fresh.forEach(function (id) { addToLot(id, 0, ''); });
+    S.lotNote = fresh.length ? fresh.length + (fresh.length === 1 ? ' item' : ' items') + ' from ' + cat + ' added' + (owned ? ', only what you own.' : '.')
+      : ids.length ? 'All of these items are already on the list.' : 'You own no items from ' + cat + ' that can be sold.';
+    fillStock(); renderLot();
+    if (S.stockAgain) { S.stockAgain = false; loadStock(false); }
   }
 
   // Number of an item in the inventory, null = unknown
@@ -1565,17 +1607,24 @@
     }
     return head + '<div><input id="pick" type="text" role="combobox" aria-expanded="false" aria-controls="sugg" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="Add an item" placeholder="Search an item to add, e.g. Panda" value="' + esc(S.pick) + '">' +
       '<div id="sugg" role="listbox" aria-label="Items">' + suggHtml() + '</div></div>' +
-      '<div class="terms"><span>Quick add:</span><button data-a="addGroup" data-v="-2">All plushies</button><button data-a="addGroup" data-v="-1">All flowers</button>' +
+      '<div class="terms"><span>Quick add:</span><button data-a="addGroup" data-v="-2">Museum plushies</button><button data-a="addGroup" data-v="-1">Museum flowers</button>' +
       (S.itemFavs.length ? '<button data-a="addGroup" data-v="fav">My favourite items</button>' : '') +
       '<button data-a="togglePaste" aria-expanded="' + S.paste + '">Paste a list</button></div>' +
       (S.paste ? '<div style="margin-top:8px"><textarea id="lot" style="min-height:110px" aria-label="Item list" spellcheck="false" placeholder="Panda Plushie x40&#10;25 Xanax&#10;Peony 60 @ 54,500"></textarea><div class="bar" style="margin-top:8px"><button class="btn" data-a="addPaste">Add to list</button></div></div>' : '') +
-      '<div id="lotrows">' + lotHtml() + '</div>' +
+      categorySelect() + '<div id="lotrows">' + lotHtml() + '</div>' +
       '<div class="row2"><label class="f">Extra trade must add<input id="gain" type="text"' + (badGain() ? ' aria-invalid="true"' : '') + ' value="' + esc(S.sell.minGain) + '"></label>' +
       '<label class="check"><input type="checkbox" data-c="skipLoss"' + (S.sell.skipLoss ? ' checked' : '') + '>Never sell below my price</label></div>' +
       '<label class="f" style="margin-top:10px">Trade title<input id="ttl" type="text" maxlength="200" placeholder="Empty = do not fill in a title" value="' + esc(S.sell.title) + '"></label>' +
       '<p class="sub" style="margin-top:4px">{items}, {total} and {buyer} are replaced when you tap Start trade.</p>' +
       '<div class="sellbar">' + msgHtml() + '<div class="bar"><button class="btn main" data-a="findBuyers"' + (S.busy ? ' disabled' : '') + '>Find buyers</button>' +
       (S.busy ? '<button class="btn" data-a="cancelSell">Cancel</button>' : '') + '</div></div><div id="sellres">' + (S.busy ? '' : sellResult()) + '</div>';
+  }
+
+  function categorySelect() {
+    var cats = categories();
+    if (!cats.size) return '';
+    return '<label class="f" style="margin-top:10px;max-width:340px">Add a whole category<select id="cat"><option value="">Choose a category</option>' +
+      Array.from(cats.keys()).sort().map(function (c) { return '<option value="' + esc(c) + '">' + esc(c) + ' (' + cats.get(c).length + ')</option>'; }).join('') + '</select></label>';
   }
 
   function suggHtml() {
@@ -1617,7 +1666,7 @@
 
   function lotHtml() {
     var items = S.sell.items;
-    if (!items.length) return '<p class="empty">No items yet. Search above or use Quick add.</p>';
+    if (!items.length) return '<p class="empty">No items yet. Search above or use Quick add.</p>' + (S.lotNote ? '<p class="sub" role="status">' + esc(S.lotNote) + '</p>' : '') + (S.stockError ? '<div class="msg err">' + esc(S.stockError) + '</div>' : '') + (S.stockBusy ? '<p class="sub">Loading your stock …</p>' : '');
     var own = ownPrices(), market = getMarketMap(), worth = 0, count = 0;
     var rows = items.map(function (e) {
       var m = market.get(e.id), mv = m ? m.ref : 0, mine = own.get(e.id), name = esc(e.name);
@@ -1629,9 +1678,9 @@
         (SETS[e.id] ? '<span class="paid"></span>' : '<label class="paid"><span>Paid each</span><input id="p' + e.id + '" type="text" data-p="' + e.id + '"' + (badPaid(e) ? ' aria-invalid="true"' : '') + ' aria-label="Price paid for each ' + name + '" placeholder="' + (mine ? mine.toLocaleString('en-US') : 'optional') + '" value="' + esc(e.paid) + '"></label>') +
         '<button class="icon" data-a="dropItem" data-v="' + e.id + '" aria-label="Remove ' + name + '">✕</button></div>';
     }).join('');
-    return stockBar() + '<div class="lots">' + rows + '</div><div class="bar lotsum"><span class="sub" id="lotsum">' + lotSum(count, worth) + '</span><button class="link" data-a="clearLot">Remove all</button></div>';
+    return stockBar() + (S.lotNote ? '<p class="sub" role="status" style="margin-top:8px">' + esc(S.lotNote) + '</p>' : '') + '<div class="lots">' + rows + '</div><div class="bar lotsum"><span class="sub" id="lotsum">' + lotSum(count, worth) + '</span><span>' + (count && count < items.length ? '<button class="link" data-a="dropEmpty">Remove items without a quantity</button> ' : '') + '<button class="link" data-a="clearLot">Remove all</button></span></div>';
   }
-  function lotSum(count, worth) { return count + (count === 1 ? ' item' : ' items') + ' with a quantity' + (worth ? ', market value ' + money(worth) : ''); }
+  function lotSum(count, worth) { return count + (count === 1 ? ' item' : ' items') + ' with a quantity' + (worth ? ', market value ' + money(worth) : '') + (count > MAX_PER_MIN ? ', search takes about ' + Math.ceil(count / MAX_PER_MIN) + ' min' : ''); }
   function updateLotSum() {
     var market = getMarketMap(), worth = 0, count = 0;
     S.sell.items.forEach(function (e) { var m = market.get(e.id); if (e.qty) { count++; worth += (m ? m.ref : 0) * e.qty; } });
@@ -1680,7 +1729,7 @@
           return '<div class="line"><div>' + l.qty.toLocaleString('en-US') + ' × ' + esc(l.name) + '<small>' + money(each) + ' each' + (l.mv ? ' · ' + pct(each / l.mv * 100) + ' of market value' : '') + '</small></div>' +
             '<div class="n">' + money(l.value) + (gain !== null ? '<small class="' + (gain < 0 ? 'bad' : 'good') + '">' + signed(gain) + '</small>' : '') + '</div></div>';
         }).join('') + (p && plan.trades.length > 1 && t.lines.length > 1 ? '<p class="sub">' + p + '</p>' : '') +
-        '<div class="bar"><a class="btn main" data-a="startTrade" data-v="' + esc(b.id) + '" title="' + esc(S.sell.title.trim() ? 'Trade title: ' + tradeTitle(t, false) : '') + '" href="https://www.torn.com/trade.php#step=start&amp;userID=' + esc(b.id) + '" target="_blank" rel="noopener">Start trade</a>' +
+        '<div class="bar"><a class="btn main" data-a="startTrade" data-v="' + esc(b.id) + '" title="' + esc(S.sell.title.trim() ? 'Trade title: ' + tradeTitle(t, false) : '') + '" href="https://www.torn.com/trade.php#step=start&amp;userID=' + esc(b.id) + '">Start trade</a>' +
         '<button class="btn" data-a="open" data-v="' + esc(b.id) + '">Pricelist</button><button class="btn" data-a="skipBuyer" data-v="' + esc(b.id) + '">Skip this buyer</button></div></section>';
     }).join('');
     return html + unsoldHtml(data, plan.unsold, res.buyers) +
@@ -1788,6 +1837,7 @@
     loadItems: function () { run(function () { return ensureMarket(false); }); },
     addItem: function (v) {
       var id = Number(v);
+      S.lotNote = '';
       if (!lotEntry(id)) addToLot(id, 0, '');
       S.pick = ''; S.hi = 0;
       if ($('#pick')) $('#pick').value = '';
@@ -1797,6 +1847,7 @@
       loadStock(false);
     },
     addGroup: function (v) {
+      S.lotNote = '';
       (v === 'fav' ? S.itemFavs : SETS[v]).forEach(function (id) {
         if ((id > 0 || SETS[id]) && !lotEntry(id)) addToLot(id, 0, '');
       });
@@ -1819,10 +1870,18 @@
     stockNo: function () { store.set('stockOk', false); renderLot(); },
     stockRetry: function () { store.set('stockLow', ''); loadStock(true); },
     dropItem: function (v) { S.sell.items = S.sell.items.filter(function (e) { return e.id !== Number(v); }); renderLot(); },
-    clearLot: function () { S.sell.items = []; renderLot(); },
+    clearLot: function () { S.sell.items = []; S.lotNote = ''; renderLot(); },
+    dropEmpty: function () { S.sell.items = S.sell.items.filter(function (e) { return e.qty; }); S.lotNote = ''; renderLot(); },
     cancelSell: function () { S.cancel = true; progress('Cancelling …'); },
     plan: function (v) { S.sellPick = Number(v); renderSell(); },
-    startTrade: function (v) { rememberTitle(Number(v)); }, // the link itself opens the page
+    // The link itself opens the page in this tab. The list and the suggestions are saved for afterwards.
+    startTrade: function (v, e) {
+      saveLot(); rememberTitle(Number(v));
+      if (!e || e.ctrlKey || e.metaKey || e.shiftKey) return; // opened in another tab or window
+      store.set('sellTab', true);
+      S.open = false; render();
+      setTimeout(fillTradeTitle, 50); // already on this buyer's trade page, where nothing reloads
+    },
     skipBuyer: function (v) { S.skipped = S.skipped.concat(Number(v)); S.sellPick = -1; renderSell(); },
     unskip: function () { S.skipped = []; S.sellPick = -1; renderSell(); },
     info: function () {
@@ -1916,7 +1975,7 @@
 
   panel.addEventListener('click', function (e) {
     var el = e.target.closest('[data-a]');
-    if (el && !el.disabled) ACTIONS[el.dataset.a](el.dataset.v);
+    if (el && !el.disabled) ACTIONS[el.dataset.a](el.dataset.v, e);
   });
 
   panel.addEventListener('submit', function (e) {
@@ -1982,6 +2041,10 @@
       rememberTerm(el.value);
       // after a click that may be in progress has landed
       setTimeout(function () { if ($('#terms')) $('#terms').innerHTML = termsHtml(); }, 300);
+    } else if (el.id === 'cat') {
+      var cat = el.value;
+      el.value = '';
+      if (cat) addCategory(cat);
     } else if (el.tagName === 'SELECT' && el.dataset.k) {
       S.filter[el.dataset.k] = el.value; saveFilter(); renderRows();
     } else if (el.dataset.c === 'fav') {

@@ -2,6 +2,14 @@
 
 All notable changes to Torn Pricelist Compare.
 
+## 1.9.0 (2027-01-01)
+
+- Added **Add a whole category** to the **Sell** tab. If the script may read your stock, only the items you own are added
+- Added **Remove items without a quantity**
+- Changed: **Start trade** opens in the same tab. The list and the suggestions stay saved
+- Changed: a buyer search covers up to 100 different items instead of 30. The expected duration is shown for longer lists
+- Renamed the quick buttons to **Museum plushies** and **Museum flowers**
+
 ## 1.8.0 (2026-12-31)
 
 - Added a trade title: **Start trade** now fills in the title on Torn's trade page, for example `40x Panda Plushie, 25x Xanax | $23,185,405`
